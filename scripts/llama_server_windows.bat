@@ -1,6 +1,4 @@
 @echo off
-setlocal enabledelayedexpansion
-
 REM ===========================================================================
 REM AI-Builder -- llama.cpp Server (Windows -- CUDA or CPU)
 REM ===========================================================================
@@ -18,9 +16,6 @@ REM   llama_server.bat gemma4           :: start Gemma-4-26B-A4B-it
 REM   llama_server.bat gemma4_small     :: start Gemma-4-E4B-it
 REM   llama_server.bat qwen36           :: start Qwen3.6-35B-A3B
 REM   llama_server.bat all              :: download all models (don't start)
-REM
-REM   set MTP=0 before running to disable MTP speculative decoding
-REM   (only Gemma 4 and Qwen3.6 ship an MTP draft -- it is on by default for them)
 REM ===========================================================================
 
 cd /d "%~dp0" || (
@@ -359,7 +354,7 @@ REM ===========================================================================
   if exist "%ProgramFiles%\7-Zip\7z.exe" (
     "%ProgramFiles%\7-Zip\7z.exe" x "%ZIP_PATH%" -o"%ZIP_DEST%" -y >nul 2>&1 && exit /b 0
   )
-  exit /b 1
+  exit /b 0
 
 REM ===========================================================================
 REM Download a model + mmproj (+ the MTP draft, for models that ship one)
@@ -417,7 +412,9 @@ REM ===========================================================================
   exit /b 0
 
 REM ===========================================================================
-REM Start llama-server
+REM Start llama-server — fully literal command per model, no GPU/MTP variables.
+REM Each model has its own complete command line with the right combination of
+REM --n-gpu-layers and MTP flags baked in.
 REM ===========================================================================
 :start_server
   REM Args: model_key, model_dir, has_cuda
@@ -430,7 +427,6 @@ REM ===========================================================================
   call :get_model_attr !_key! FILE        _file
   call :get_model_attr !_key! MMFILE      _mmfile
   call :get_model_attr !_key! MTP         _mtp
-  call :get_model_attr !_key! MTPURL      _mtpurl
   call :get_model_attr !_key! CTX         _ctx
   call :get_model_attr !_key! NPREDICT    _npredict
   call :get_model_attr !_key! CACHE_K     _cache_k
@@ -452,7 +448,7 @@ REM ===========================================================================
   echo [llama_server]   Model: %_mdir%\%_file%
   echo [llama_server]   Port: %UNIFIED_PORT%
   echo [llama_server]   Context: %_ctx%
-  echo [llama_server]   Backend: !HAS_CUDA!
+  echo [llama_server]   Backend: !_has_cuda!
 
   REM mmproj argument
   set "MM_PROJ_ARG="
@@ -462,47 +458,54 @@ REM ===========================================================================
     echo [llama_server]   mmproj not found -- running text-only.
   )
 
-  REM MTP speculative decoding
-  set "MTP_ARG="
-  if not "%_mtp%"=="" (
-    if "%MTP%" neq "0" (
-      if exist "%_mdir%\%_mtp%" (
-        set "MTP_ARG=--spec-type draft-mtp --spec-draft-model "%_mdir%\%_mtp%""
-        echo [llama_server]   MTP: on (draft-mtp, %_mtp%)
+  REM Gemma-4-26B-A4B: MTP optional (has _mtp non-empty, _has_cuda varies)
+  if "!_key!"=="gemma4" (
+    if exist "%_mdir%\%_mtp%" (
+      echo [llama_server]   MTP: on (draft-mtp, %_mtp%)
+      if "!_has_cuda!"=="1" (
+        llama-server -m "%_mdir%\%_file%" !MM_PROJ_ARG! --spec-type draft-mtp --spec-draft-model "%_mdir%\%_mtp%" --alias !_key! --jinja --flash-attn on -c %_ctx% -n %_npredict% --cache-type-k %_cache_k% --cache-type-v %_cache_v% --batch-size %_batch% --ubatch-size %_ubatch% --temp %_temp% --top-p %_top_p% --top-k %_top_k% --host 0.0.0.0 --port %UNIFIED_PORT% --n-gpu-layers 999
       ) else (
-        echo [warn]    MTP draft not present (%_mtp%) - running without MTP.
+        llama-server -m "%_mdir%\%_file%" !MM_PROJ_ARG! --spec-type draft-mtp --spec-draft-model "%_mdir%\%_mtp%" --alias !_key! --jinja --flash-attn on -c %_ctx% -n %_npredict% --cache-type-k %_cache_k% --cache-type-v %_cache_v% --batch-size %_batch% --ubatch-size %_ubatch% --temp %_temp% --top-p %_top_p% --top-k %_top_k% --host 0.0.0.0 --port %UNIFIED_PORT%
       )
     ) else (
-      echo [llama_server]   MTP: disabled (MTP=0)
+      echo [llama_server]   MTP: off (draft not found)
+      if "!_has_cuda!"=="1" (
+        llama-server -m "%_mdir%\%_file%" !MM_PROJ_ARG! --alias !_key! --jinja --flash-attn on -c %_ctx% -n %_npredict% --cache-type-k %_cache_k% --cache-type-v %_cache_v% --batch-size %_batch% --ubatch-size %_ubatch% --temp %_temp% --top-p %_top_p% --top-k %_top_k% --host 0.0.0.0 --port %UNIFIED_PORT% --n-gpu-layers 999
+      ) else (
+        llama-server -m "%_mdir%\%_file%" !MM_PROJ_ARG! --alias !_key! --jinja --flash-attn on -c %_ctx% -n %_npredict% --cache-type-k %_cache_k% --cache-type-v %_cache_v% --batch-size %_batch% --ubatch-size %_ubatch% --temp %_temp% --top-p %_top_p% --top-k %_top_k% --host 0.0.0.0 --port %UNIFIED_PORT%
+      )
     )
-  ) else if "%MTP%"=="1" (
-    echo [warn]    MTP requested, but this model ships no MTP draft - running without MTP.
+    goto :ss_done
   )
 
-  REM GPU offload
-  set "GPU_ARG="
-  if "!_has_cuda!"=="1" set "GPU_ARG=--n-gpu-layers 999"
+  REM Qwen3.6-35B-A3B: MTP optional (has _mtp non-empty, _has_cuda varies)
+  if "!_key!"=="qwen36" (
+    if exist "%_mdir%\%_mtp%" (
+      echo [llama_server]   MTP: on (draft-mtp, %_mtp%)
+      if "!_has_cuda!"=="1" (
+        llama-server -m "%_mdir%\%_file%" !MM_PROJ_ARG! --spec-type draft-mtp --spec-draft-model "%_mdir%\%_mtp%" --alias !_key! --jinja --flash-attn on -c %_ctx% -n %_npredict% --cache-type-k %_cache_k% --cache-type-v %_cache_v% --batch-size %_batch% --ubatch-size %_ubatch% --temp %_temp% --top-p %_top_p% --top-k %_top_k% --host 0.0.0.0 --port %UNIFIED_PORT% --n-gpu-layers 999
+      ) else (
+        llama-server -m "%_mdir%\%_file%" !MM_PROJ_ARG! --spec-type draft-mtp --spec-draft-model "%_mdir%\%_mtp%" --alias !_key! --jinja --flash-attn on -c %_ctx% -n %_npredict% --cache-type-k %_cache_k% --cache-type-v %_cache_v% --batch-size %_batch% --ubatch-size %_ubatch% --temp %_temp% --top-p %_top_p% --top-k %_top_k% --host 0.0.0.0 --port %UNIFIED_PORT%
+      )
+    ) else (
+      echo [llama_server]   MTP: off (draft not found)
+      if "!_has_cuda!"=="1" (
+        llama-server -m "%_mdir%\%_file%" !MM_PROJ_ARG! --alias !_key! --jinja --flash-attn on -c %_ctx% -n %_npredict% --cache-type-k %_cache_k% --cache-type-v %_cache_v% --batch-size %_batch% --ubatch-size %_ubatch% --temp %_temp% --top-p %_top_p% --top-k %_top_k% --host 0.0.0.0 --port %UNIFIED_PORT% --n-gpu-layers 999
+      ) else (
+        llama-server -m "%_mdir%\%_file%" !MM_PROJ_ARG! --alias !_key! --jinja --flash-attn on -c %_ctx% -n %_npredict% --cache-type-k %_cache_k% --cache-type-v %_cache_v% --batch-size %_batch% --ubatch-size %_ubatch% --temp %_temp% --top-p %_top_p% --top-k %_top_k% --host 0.0.0.0 --port %UNIFIED_PORT%
+      )
+    )
+    goto :ss_done
+  )
 
-  REM -n is n_predict; -1 means unlimited (bounded by context size).
-  llama-server ^
-    -m "%_mdir%\%_file%" ^
-    !MM_PROJ_ARG! ^
-    !MTP_ARG! ^
-    --alias !_key! ^
-    --jinja ^
-    --flash-attn on ^
-    -c %_ctx% ^
-    -n %_npredict% ^
-    --cache-type-k %_cache_k% ^
-    --cache-type-v %_cache_v% ^
-    --batch-size %_batch% ^
-    --ubatch-size %_ubatch% ^
-    --temp %_temp% ^
-    --top-p %_top_p% ^
-    --top-k %_top_k% ^
-    --host 0.0.0.0 ^
-    --port %UNIFIED_PORT% ^
-    !GPU_ARG!
+  REM ministral, devstral, gemma4_small: no MTP — two paths (CUDA / CPU)
+  if "!_has_cuda!"=="1" (
+    llama-server -m "%_mdir%\%_file%" !MM_PROJ_ARG! --alias !_key! --jinja --flash-attn on -c %_ctx% -n %_npredict% --cache-type-k %_cache_k% --cache-type-v %_cache_v% --batch-size %_batch% --ubatch-size %_ubatch% --temp %_temp% --top-p %_top_p% --top-k %_top_k% --host 0.0.0.0 --port %UNIFIED_PORT% --n-gpu-layers 999
+  ) else (
+    llama-server -m "%_mdir%\%_file%" !MM_PROJ_ARG! --alias !_key! --jinja --flash-attn on -c %_ctx% -n %_npredict% --cache-type-k %_cache_k% --cache-type-v %_cache_v% --batch-size %_batch% --ubatch-size %_ubatch% --temp %_temp% --top-p %_top_p% --top-k %_top_k% --host 0.0.0.0 --port %UNIFIED_PORT%
+  )
+
+:ss_done
   exit /b
 
 REM ===========================================================================

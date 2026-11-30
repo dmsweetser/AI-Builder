@@ -16,9 +16,6 @@
 #   ./scripts/llama_server_linux.sh gemma4_small # start Gemma-4-E4B-it
 #   ./scripts/llama_server_linux.sh qwen36       # start Qwen3.6-35B-A3B
 #   ./scripts/llama_server_linux.sh all          # download all models (don't start)
-#
-#   MTP=0 ./scripts/llama_server_linux.sh gemma4 # start with MTP speculative
-#                                                # decoding disabled
 # ============================================================================
 set -euo pipefail
 
@@ -100,8 +97,7 @@ model_mmproj_url() {
   esac
 }
 
-# MTP (multi-token prediction) draft model, for speculative decoding.
-# Only models whose publisher ships an MTP draft have an entry.
+# MTP draft (only for models that ship one; empty for others).
 model_mtp_file() {
   case "$1" in
     gemma4)    echo "mtp-gemma-4-26B-A4B-it.gguf" ;;
@@ -221,10 +217,6 @@ model_top_k() {
 log()  { printf "\033[1;34m[llama_server]\033[0m %s\n" "$*"; }
 warn() { printf "\033[1;33m[warn] \033[0m %s\n" "$*"; }
 die()  { printf "\033[1;31m[error]\033[0m %s\n" "$*" >&2; exit 1; }
-
-backend_label() {
-  [[ "$HAS_CUDA_GPU" == true ]] && echo "CUDA" || echo "CPU"
-}
 
 # TLS bypass: certificate verification is DISABLED by default.
 # Set INSECURE_TLS=0 to re-enable certificate verification.
@@ -426,7 +418,9 @@ install_llamacpp() {
     die "llama-server binary not found after extraction."
   fi
 
-  log "llama-server installed (tag: $tag, backend: $(backend_label))."
+  local backend_label="CPU"
+  [[ "$HAS_CUDA_GPU" == true ]] && backend_label="CUDA"
+  log "llama-server installed (tag: $tag, backend: $backend_label)."
 }
 
 # ---------------------------------------------------------------------------
@@ -472,7 +466,8 @@ download_model() {
 }
 
 # ---------------------------------------------------------------------------
-# Start llama-server
+# Start llama-server — one branch per model with fully literal command.
+# No GPU/MTP variables; each branch has its own complete command line.
 # ---------------------------------------------------------------------------
 start_server() {
   local key="$1"
@@ -493,7 +488,6 @@ start_server() {
   log "  Model: $model_dir/$model_file"
   log "  Port:  $(model_port "$key")"
   log "  Context: $(model_context "$key")"
-  log "  Backend: $(backend_label)"
 
   local mmproj_args=()
   if [[ -s "$model_dir/$mmproj_file" ]]; then
@@ -502,45 +496,228 @@ start_server() {
     log "  mmproj not found — running text-only."
   fi
 
-  # MTP speculative decoding
-  local mtp_file="$(model_mtp_file "$key")"
-  local mtp_args=()
-  if [[ "${MTP:-1}" != "0" && -n "$mtp_file" ]]; then
-    if [[ -s "$model_dir/$mtp_file" ]]; then
-      mtp_args=(--spec-type draft-mtp --spec-draft-model "$model_dir/$mtp_file")
-      log "  MTP: on (draft-mtp, $mtp_file)"
-    else
-      warn "MTP draft not present ($mtp_file) — running without MTP."
-    fi
-  elif [[ "${MTP:-}" == "1" && -z "$mtp_file" ]]; then
-    warn "MTP requested, but $(model_name "$key") ships no MTP draft — running without MTP."
-  fi
+  local backend_label="CPU"
+  [[ "$HAS_CUDA_GPU" == true ]] && backend_label="CUDA"
+  log "  Backend: $backend_label"
 
-  # GPU offload (only for CUDA builds)
-  local gpu_args=()
-  if [[ "$HAS_CUDA_GPU" == true ]]; then
-    gpu_args=(--n-gpu-layers 999)
-  fi
-
-  exec llama-server \
-    -m "$model_dir/$model_file" \
-    "${mmproj_args[@]}" \
-    "${mtp_args[@]}" \
-    --alias "$key" \
-    --jinja \
-    --flash-attn on \
-    -c "$(model_context "$key")" \
-    -n "$(model_npredict "$key")" \
-    --cache-type-k "$(model_cache_type_k "$key")" \
-    --cache-type-v "$(model_cache_type_v "$key")" \
-    --batch-size "$(model_batch_size "$key")" \
-    --ubatch-size "$(model_ubatch_size "$key")" \
-    --temp "$(model_temp "$key")" \
-    --top-p "$(model_top_p "$key")" \
-    --top-k "$(model_top_k "$key")" \
-    --host 0.0.0.0 \
-    --port "$(model_port "$key")" \
-    "${gpu_args[@]}"
+  case "$key" in
+    gemma4)
+      # Gemma-4-26B-A4B: MTP optional
+      if [[ -s "$model_dir/mtp-gemma-4-26B-A4B-it.gguf" ]]; then
+        log "  MTP: on (draft-mtp, mtp-gemma-4-26B-A4B-it.gguf)"
+        if [[ "$HAS_CUDA_GPU" == true ]]; then
+          exec llama-server \
+            -m "$model_dir/$model_file" \
+            ${mmproj_args[@]+"${mmproj_args[@]}"} \
+            --spec-type draft-mtp --spec-draft-model "$model_dir/mtp-gemma-4-26B-A4B-it.gguf" \
+            --alias "$key" \
+            --jinja \
+            --flash-attn on \
+            -c "$(model_context "$key")" \
+            -n "$(model_npredict "$key")" \
+            --cache-type-k "$(model_cache_type_k "$key")" \
+            --cache-type-v "$(model_cache_type_v "$key")" \
+            --batch-size "$(model_batch_size "$key")" \
+            --ubatch-size "$(model_ubatch_size "$key")" \
+            --temp "$(model_temp "$key")" \
+            --top-p "$(model_top_p "$key")" \
+            --top-k "$(model_top_k "$key")" \
+            --host 0.0.0.0 \
+            --port "$(model_port "$key")" \
+            --n-gpu-layers 999
+        else
+          exec llama-server \
+            -m "$model_dir/$model_file" \
+            ${mmproj_args[@]+"${mmproj_args[@]}"} \
+            --spec-type draft-mtp --spec-draft-model "$model_dir/mtp-gemma-4-26B-A4B-it.gguf" \
+            --alias "$key" \
+            --jinja \
+            --flash-attn on \
+            -c "$(model_context "$key")" \
+            -n "$(model_npredict "$key")" \
+            --cache-type-k "$(model_cache_type_k "$key")" \
+            --cache-type-v "$(model_cache_type_v "$key")" \
+            --batch-size "$(model_batch_size "$key")" \
+            --ubatch-size "$(model_ubatch_size "$key")" \
+            --temp "$(model_temp "$key")" \
+            --top-p "$(model_top_p "$key")" \
+            --top-k "$(model_top_k "$key")" \
+            --host 0.0.0.0 \
+            --port "$(model_port "$key")"
+        fi
+      else
+        log "  MTP: off (draft not found)"
+        if [[ "$HAS_CUDA_GPU" == true ]]; then
+          exec llama-server \
+            -m "$model_dir/$model_file" \
+            ${mmproj_args[@]+"${mmproj_args[@]}"} \
+            --alias "$key" \
+            --jinja \
+            --flash-attn on \
+            -c "$(model_context "$key")" \
+            -n "$(model_npredict "$key")" \
+            --cache-type-k "$(model_cache_type_k "$key")" \
+            --cache-type-v "$(model_cache_type_v "$key")" \
+            --batch-size "$(model_batch_size "$key")" \
+            --ubatch-size "$(model_ubatch_size "$key")" \
+            --temp "$(model_temp "$key")" \
+            --top-p "$(model_top_p "$key")" \
+            --top-k "$(model_top_k "$key")" \
+            --host 0.0.0.0 \
+            --port "$(model_port "$key")" \
+            --n-gpu-layers 999
+        else
+          exec llama-server \
+            -m "$model_dir/$model_file" \
+            ${mmproj_args[@]+"${mmproj_args[@]}"} \
+            --alias "$key" \
+            --jinja \
+            --flash-attn on \
+            -c "$(model_context "$key")" \
+            -n "$(model_npredict "$key")" \
+            --cache-type-k "$(model_cache_type_k "$key")" \
+            --cache-type-v "$(model_cache_type_v "$key")" \
+            --batch-size "$(model_batch_size "$key")" \
+            --ubatch-size "$(model_ubatch_size "$key")" \
+            --temp "$(model_temp "$key")" \
+            --top-p "$(model_top_p "$key")" \
+            --top-k "$(model_top_k "$key")" \
+            --host 0.0.0.0 \
+            --port "$(model_port "$key")"
+        fi
+      fi
+      ;;
+    qwen36)
+      # Qwen3.6-35B-A3B: MTP optional
+      if [[ -s "$model_dir/Qwen3.6-35B-A3B-MTP-draft.gguf" ]]; then
+        log "  MTP: on (draft-mtp, Qwen3.6-35B-A3B-MTP-draft.gguf)"
+        if [[ "$HAS_CUDA_GPU" == true ]]; then
+          exec llama-server \
+            -m "$model_dir/$model_file" \
+            ${mmproj_args[@]+"${mmproj_args[@]}"} \
+            --spec-type draft-mtp --spec-draft-model "$model_dir/Qwen3.6-35B-A3B-MTP-draft.gguf" \
+            --alias "$key" \
+            --jinja \
+            --flash-attn on \
+            -c "$(model_context "$key")" \
+            -n "$(model_npredict "$key")" \
+            --cache-type-k "$(model_cache_type_k "$key")" \
+            --cache-type-v "$(model_cache_type_v "$key")" \
+            --batch-size "$(model_batch_size "$key")" \
+            --ubatch-size "$(model_ubatch_size "$key")" \
+            --temp "$(model_temp "$key")" \
+            --top-p "$(model_top_p "$key")" \
+            --top-k "$(model_top_k "$key")" \
+            --host 0.0.0.0 \
+            --port "$(model_port "$key")" \
+            --n-gpu-layers 999
+        else
+          exec llama-server \
+            -m "$model_dir/$model_file" \
+            ${mmproj_args[@]+"${mmproj_args[@]}"} \
+            --spec-type draft-mtp --spec-draft-model "$model_dir/Qwen3.6-35B-A3B-MTP-draft.gguf" \
+            --alias "$key" \
+            --jinja \
+            --flash-attn on \
+            -c "$(model_context "$key")" \
+            -n "$(model_npredict "$key")" \
+            --cache-type-k "$(model_cache_type_k "$key")" \
+            --cache-type-v "$(model_cache_type_v "$key")" \
+            --batch-size "$(model_batch_size "$key")" \
+            --ubatch-size "$(model_ubatch_size "$key")" \
+            --temp "$(model_temp "$key")" \
+            --top-p "$(model_top_p "$key")" \
+            --top-k "$(model_top_k "$key")" \
+            --host 0.0.0.0 \
+            --port "$(model_port "$key")"
+        fi
+      else
+        log "  MTP: off (draft not found)"
+        if [[ "$HAS_CUDA_GPU" == true ]]; then
+          exec llama-server \
+            -m "$model_dir/$model_file" \
+            ${mmproj_args[@]+"${mmproj_args[@]}"} \
+            --alias "$key" \
+            --jinja \
+            --flash-attn on \
+            -c "$(model_context "$key")" \
+            -n "$(model_npredict "$key")" \
+            --cache-type-k "$(model_cache_type_k "$key")" \
+            --cache-type-v "$(model_cache_type_v "$key")" \
+            --batch-size "$(model_batch_size "$key")" \
+            --ubatch-size "$(model_ubatch_size "$key")" \
+            --temp "$(model_temp "$key")" \
+            --top-p "$(model_top_p "$key")" \
+            --top-k "$(model_top_k "$key")" \
+            --host 0.0.0.0 \
+            --port "$(model_port "$key")" \
+            --n-gpu-layers 999
+        else
+          exec llama-server \
+            -m "$model_dir/$model_file" \
+            ${mmproj_args[@]+"${mmproj_args[@]}"} \
+            --alias "$key" \
+            --jinja \
+            --flash-attn on \
+            -c "$(model_context "$key")" \
+            -n "$(model_npredict "$key")" \
+            --cache-type-k "$(model_cache_type_k "$key")" \
+            --cache-type-v "$(model_cache_type_v "$key")" \
+            --batch-size "$(model_batch_size "$key")" \
+            --ubatch-size "$(model_ubatch_size "$key")" \
+            --temp "$(model_temp "$key")" \
+            --top-p "$(model_top_p "$key")" \
+            --top-k "$(model_top_k "$key")" \
+            --host 0.0.0.0 \
+            --port "$(model_port "$key")"
+        fi
+      fi
+      ;;
+    ministral|devstral|gemma4_small)
+      # No MTP support — single command path per GPU condition
+      if [[ "$HAS_CUDA_GPU" == true ]]; then
+        exec llama-server \
+          -m "$model_dir/$model_file" \
+          ${mmproj_args[@]+"${mmproj_args[@]}"} \
+          --alias "$key" \
+          --jinja \
+          --flash-attn on \
+          -c "$(model_context "$key")" \
+          -n "$(model_npredict "$key")" \
+          --cache-type-k "$(model_cache_type_k "$key")" \
+          --cache-type-v "$(model_cache_type_v "$key")" \
+          --batch-size "$(model_batch_size "$key")" \
+          --ubatch-size "$(model_ubatch_size "$key")" \
+          --temp "$(model_temp "$key")" \
+          --top-p "$(model_top_p "$key")" \
+          --top-k "$(model_top_k "$key")" \
+          --host 0.0.0.0 \
+          --port "$(model_port "$key")" \
+          --n-gpu-layers 999
+      else
+        exec llama-server \
+          -m "$model_dir/$model_file" \
+          ${mmproj_args[@]+"${mmproj_args[@]}"} \
+          --alias "$key" \
+          --jinja \
+          --flash-attn on \
+          -c "$(model_context "$key")" \
+          -n "$(model_npredict "$key")" \
+          --cache-type-k "$(model_cache_type_k "$key")" \
+          --cache-type-v "$(model_cache_type_v "$key")" \
+          --batch-size "$(model_batch_size "$key")" \
+          --ubatch-size "$(model_ubatch_size "$key")" \
+          --temp "$(model_temp "$key")" \
+          --top-p "$(model_top_p "$key")" \
+          --top-k "$(model_top_k "$key")" \
+          --host 0.0.0.0 \
+          --port "$(model_port "$key")"
+      fi
+      ;;
+    *)
+      die "Unknown model key: $key"
+      ;;
+  esac
 }
 
 # ---------------------------------------------------------------------------

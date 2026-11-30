@@ -623,7 +623,16 @@ function openChat(id) {
                     var roleLabel = msg.role === 'user' ? 'YOU' : 'AI';
                     var bodyDiv = document.createElement('div');
                     bodyDiv.className = 'chat-msg-body';
-                    bodyDiv.innerHTML = markdownToHtml(msg.content);
+                    var msgContent = msg.content || '';
+                    var msgImage = msg.image || '';
+                    var bodyHtml = '';
+                    if (msgImage) {
+                        bodyHtml += '<div class="chat-image-preview"><img src="' + msgImage + '" alt="attached image"/></div>';
+                    }
+                    if (msgContent) {
+                        bodyHtml += '<div class="chat-msg-text">' + markdownToHtml(msgContent) + '</div>';
+                    }
+                    bodyDiv.innerHTML = bodyHtml;
                     var headerDiv = document.createElement('div');
                     headerDiv.className = 'chat-msg-header';
                     var roleSpan = document.createElement('span');
@@ -658,16 +667,26 @@ function openChat(id) {
 function sendChat() {
     var input = document.getElementById('chat-input');
     var content = input.value.trim();
-    if (!content) return;
+    var imageData = _pendingImage || null;
+    if (!content && !imageData) return;
     var log = document.getElementById('chat-log');
     var sendBtn = document.getElementById('send-chat-btn');
     sendBtn.disabled = true;
     input.disabled = true;
+
+    // Build user message with optional image preview
     var userDiv = document.createElement('div');
     userDiv.className = 'chat-msg user';
     var userBody = document.createElement('div');
     userBody.className = 'chat-msg-body';
-    userBody.innerHTML = markdownToHtml(content);
+    var bodyHtml = '';
+    if (imageData) {
+        bodyHtml += '<div class="chat-image-preview"><img src="' + imageData + '" alt="attached image"/></div>';
+    }
+    if (content) {
+        bodyHtml += '<div class="chat-msg-text">' + markdownToHtml(content) + '</div>';
+    }
+    userBody.innerHTML = bodyHtml;
     var userHeader = document.createElement('div');
     userHeader.className = 'chat-msg-header';
     var userRole = document.createElement('span');
@@ -686,35 +705,22 @@ function sendChat() {
     userDiv.appendChild(userBodyWrapper);
     log.appendChild(userDiv);
     input.value = '';
+    _pendingImage = null;
+    var imgPreview = document.getElementById('chat-image-preview');
+    if (imgPreview) { imgPreview.innerHTML = ''; imgPreview.style.display = 'none'; }
+    var fileInput = document.getElementById('chat-image-input');
+    if (fileInput) fileInput.value = '';
     log.scrollTop = log.scrollHeight;
-    var aiDiv = document.createElement('div');
-    aiDiv.className = 'chat-msg ai';
-    var aiHeader = document.createElement('div');
-    aiHeader.className = 'chat-msg-header';
-    var aiRole = document.createElement('span');
-    aiRole.className = 'chat-msg-role';
-    aiRole.textContent = 'AI';
-    aiHeader.appendChild(aiRole);
-    aiDiv.appendChild(aiHeader);
-    var aiBodyDiv = document.createElement('div');
-    aiBodyDiv.className = 'chat-msg-body';
-    aiBodyDiv.id = 'chat-stream-text-' + Date.now();
-    aiDiv.appendChild(aiBodyDiv);
-    var aiCopyBtn = document.createElement('button');
-    aiCopyBtn.className = 'copy-btn';
-    aiCopyBtn.textContent = 'COPY';
-    aiCopyBtn.onclick = function(e) { e.stopPropagation(); copyToClipboard(getChatMessageText(aiDiv), aiCopyBtn); };
-    var aiBodyWrapper = document.createElement('div');
-    aiBodyWrapper.style.position = 'relative';
-    aiBodyWrapper.appendChild(aiBodyDiv);
-    aiBodyWrapper.appendChild(aiCopyBtn);
-    aiDiv.appendChild(aiBodyWrapper);
-    log.appendChild(aiDiv);
-    log.scrollTop = log.scrollHeight;
+
+    // Send to backend with optional image data
+    var payload = { content: content || '' };
+    if (imageData) {
+        payload.image = imageData;
+    }
     fetch('/api/chats/' + chatId + '/messages', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: content })
+        body: JSON.stringify(payload)
     })
     .then(function(response) {
         var reader = response.body.getReader();
@@ -735,6 +741,64 @@ function sendChat() {
     })
     .catch(function(err) { console.error('Chat error:', err); sendBtn.disabled = false; input.disabled = false; });
 }
+
+// === Image Attachment ===
+var _pendingImage = null;
+
+function handleImageFile(file) {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+        showNotification('Please select an image file.', 'warning');
+        return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+        showNotification('Image must be under 10MB.', 'warning');
+        return;
+    }
+    var reader = new FileReader();
+    reader.onload = function(e) {
+        _pendingImage = e.target.result;
+        var preview = document.getElementById('chat-image-preview');
+        if (preview) {
+            preview.innerHTML = '<img src="' + _pendingImage + '" alt="preview"/><button class="btn btn-xs btn-danger" onclick="clearChatImage()" style="margin-left:6px;">✕ REMOVE</button>';
+            preview.style.display = 'flex';
+            preview.style.alignItems = 'center';
+            preview.style.gap = '6px';
+            preview.style.padding = '4px 8px';
+            preview.style.background = 'var(--muted)';
+            preview.style.borderRadius = '4px';
+            preview.style.fontSize = '9px';
+        }
+    };
+    reader.readAsDataURL(file);
+}
+
+function clearChatImage() {
+    _pendingImage = null;
+    var preview = document.getElementById('chat-image-preview');
+    if (preview) { preview.innerHTML = ''; preview.style.display = 'none'; }
+    var fileInput = document.getElementById('chat-image-input');
+    if (fileInput) fileInput.value = '';
+}
+
+function triggerImageUpload() {
+    var fileInput = document.getElementById('chat-image-input');
+    if (fileInput) fileInput.click();
+}
+
+// === Paste image from clipboard ===
+document.addEventListener('paste', function(e) {
+    var items = e.clipboardData && e.clipboardData.items;
+    if (!items) return;
+    for (var i = 0; i < items.length; i++) {
+        if (items[i].type.indexOf('image') !== -1) {
+            e.preventDefault();
+            var file = items[i].getAsFile();
+            handleImageFile(file);
+            break;
+        }
+    }
+});
 
 // Chat enter key handler
 document.addEventListener('keydown', function(e) {

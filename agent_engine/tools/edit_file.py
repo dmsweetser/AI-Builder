@@ -50,15 +50,20 @@ class EditFileTool(BaseTool):
         if not original:
             return ToolResult(False, "", error="original_text is empty — nothing to replace")
 
-        # If original_text is not in the file at all (even after normalization),
-        # give a helpful error immediately instead of trying all strategies.
-        norm_orig = re.sub(r'\s+', ' ', original.strip())
-        norm_content = re.sub(r'\s+', ' ', content)
-        if norm_orig not in norm_content:
+        # Quick pre-check: does the original text appear in the file at all
+        # (case+whitespace-insensitive)?  If not, we can skip all strategies.
+        norm_orig = re.sub(r'\s+', ' ', original.strip()).lower()
+        norm_content = re.sub(r'\s+', ' ', content).lower()
+        has_any_match = norm_orig in norm_content
+
+        # Also check exact match for the "identical text" guard
+        exact_match = original in content
+
+        if not has_any_match and not exact_match:
             return ToolResult(False, "", error=self._build_error_message(content, original))
 
         # Check if the replacement would actually change the file
-        if original in content:
+        if exact_match:
             would_change = content.replace(original, new_text, 1) != content
             if not would_change:
                 return ToolResult(False, "", error="new_text is identical to original_text — no change would be made")
@@ -84,7 +89,8 @@ class EditFileTool(BaseTool):
         """Exact match strategy."""
         if original in content:
             new_content = content.replace(original, new_text, 1)
-            return self._write_and_verify(path, new_content, path)
+            return self._write_and_verify(path, new_content, path,
+                                          original_text=original, file_content=content)
         return None
 
     def _case_and_whitespace_insensitive_match(self, content: str, original: str,
@@ -102,13 +108,21 @@ class EditFileTool(BaseTool):
                 match = pattern.search(content)
                 if match:
                     new_content = content[:match.start()] + new_text + content[match.end():]
-                    return self._write_and_verify(path, new_content, path)
+                    return self._write_and_verify(path, new_content, path,
+                                                  original_text=original, file_content=content)
         return None
 
-    def _write_and_verify(self, path: str, new_content: str, original_path: str) -> ToolResult:
+    def _write_and_verify(self, path: str, new_content: str, original_path: str,
+                          original_text: str = "", file_content: str = "") -> ToolResult:
         """Write content and verify it actually changed."""
 
         try:
+            # Guard: if new_content is identical to the original file, don't write.
+            if file_content and new_content == file_content:
+                return ToolResult(False, "",
+                                  error="new_text produces no difference from the file — "
+                                        "the edit is a no-op. Adjust your replacement text.")
+
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(new_content)
             # Verify the file content actually changed
@@ -138,7 +152,8 @@ class EditFileTool(BaseTool):
                 match = pattern.search(content)
                 if match:
                     new_content = content[:match.start()] + new_text + content[match.end():]
-                    return self._write_and_verify(path, new_content, path)
+                    return self._write_and_verify(path, new_content, path,
+                                                  original_text=original, file_content=content)
         return None
 
     def _context_aware_match(self, content: str, original: str,
@@ -169,7 +184,8 @@ class EditFileTool(BaseTool):
                     end += len(content_lines[k]) + 1
 
                 new_content = content[:start] + new_text + content[end:]
-                return self._write_and_verify(path, new_content, path)
+                return self._write_and_verify(path, new_content, path,
+                                              original_text=original, file_content=content)
         return None
 
     def _fuzzy_line_match(self, content: str, original: str,
@@ -215,7 +231,8 @@ class EditFileTool(BaseTool):
                 end += len(content_lines[k]) + 1
 
             new_content = content[:start] + new_text + content[end:]
-            return self._write_and_verify(path, new_content, path)
+            return self._write_and_verify(path, new_content, path,
+                                          original_text=original, file_content=content)
 
         return None
 
@@ -225,8 +242,9 @@ class EditFileTool(BaseTool):
         orig_lines = original.splitlines()
 
         msg = (
-            "Original text not found in file. "
-            "Here are some suggestions:\n"
+            "Original text not found in file.\n"
+            "You must provide exact text that exists in the file. "
+            "Re-read the file and use the actual content as original_text.\n\n"
         )
 
         # Show first few lines of content for context
@@ -234,10 +252,10 @@ class EditFileTool(BaseTool):
         preview = '\n'.join(preview_lines)
         if len(lines) > 10:
             preview += f"\n... ({len(lines) - 10} more lines)"
-        msg += f"\nFile preview (first 10 lines):\n{preview}\n"
+        msg += f"File preview (first 10 lines):\n{preview}\n\n"
 
         # Show what was expected
-        msg += f"\nExpected text to replace:\n{original}\n"
+        msg += f"Expected text to replace:\n{original}\n\n"
 
         # Check if the original text is close to any line
         if orig_lines and lines:
@@ -251,11 +269,13 @@ class EditFileTool(BaseTool):
 
             if best_line and best_score > 0.3:
                 msg += (
-                    f"\nClosest match (line {best_line[0]}, similarity {best_score:.0%}):\n"
+                    f"Closest match (line {best_line[0]}, similarity {best_score:.0%}):\n"
                     f"  {best_line[1]}\n"
                     f"  Expected: {original.strip()[:80]}{'...' if len(original) > 80 else ''}"
                 )
 
+        # Show total file size to help the LLM know it may need to read more
+        msg += f"\nFile has {len(lines)} lines total. Read more sections if the target text is not in the first 20 lines."
         return msg
 
     @staticmethod

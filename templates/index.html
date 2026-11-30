@@ -215,8 +215,13 @@
                     <div id="chat-view" class="chat-view" style="display:none;">
                         <div id="chat-log" class="chat-log" role="log" aria-live="polite"></div>
                         <div class="chat-controls" id="chat-controls-container" style="display:none;">
-                            <textarea id="chat-input" placeholder="Type a message..." rows="3"></textarea>
-                            <button class="btn btn-primary" id="send-chat-btn" onclick="sendChat()">SEND</button>
+                            <div id="chat-image-preview" style="display:none; flex:1;"></div>
+                            <input type="file" id="chat-image-input" accept="image/*" style="display:none;" onchange="handleImageFile(this.files[0])"/>
+                            <textarea id="chat-input" placeholder="Type a message... (Ctrl+V to paste image)" rows="3"></textarea>
+                            <div style="display:flex; flex-direction:column; gap:4px;">
+                                <button class="btn btn-xs btn-secondary" onclick="triggerImageUpload()" title="Attach image">📎</button>
+                                <button class="btn btn-primary" id="send-chat-btn" onclick="sendChat()">SEND</button>
+                            </div>
                         </div>
                     </div>
                 </div>

@@ -373,7 +373,8 @@ class ToolRegistry:
                 result.content = (
                     f"ERROR: {result.error}"
                 )
-                result.error = ""  # Clear the separate error field since it's in content
+                # Keep the error field populated so the LLM can read it
+                # directly (the system prompt explicitly references the error field).
             return result
         except SecurityError:
             raise

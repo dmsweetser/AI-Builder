@@ -90,21 +90,21 @@ body {
 .moose-container {
     position: relative;
     width: 320px;
-    height: 260px;
+    height: 240px;
     margin-bottom: 48px;
     z-index: 1;
-    filter: drop-shadow(4px 4px 0 rgba(0, 0, 0, 0.3));
+    filter: drop-shadow(3px 3px 0 rgba(0, 0, 0, 0.25));
 }
 
 /* ---- Body ---- */
 .moose-body {
     position: absolute;
     width: 140px;
-    height: 52px;
+    height: 50px;
     background: linear-gradient(180deg, #8B6A3A 0%, #6B4A1A 100%);
     border: 2px solid #3E2723;
-    border-radius: 12px 16px 4px 4px;
-    top: 90px;
+    border-radius: 14px 18px 4px 4px;
+    top: 82px;
     left: 100px;
 }
 
@@ -112,13 +112,13 @@ body {
 .moose-body::before {
     content: '';
     position: absolute;
-    width: 50px;
-    height: 30px;
+    width: 48px;
+    height: 28px;
     background: linear-gradient(180deg, #8B6A3A 0%, #7B5A2A 100%);
     border: 2px solid #3E2723;
-    border-radius: 10px 10px 0 0;
-    top: -28px;
-    left: 10px;
+    border-radius: 12px 10px 0 0;
+    top: -26px;
+    left: 8px;
 }
 
 /* Belly shadow */
@@ -126,7 +126,7 @@ body {
     content: '';
     position: absolute;
     width: 120px;
-    height: 14px;
+    height: 12px;
     background: #5A3A1A;
     bottom: -2px;
     left: 10px;
@@ -136,27 +136,27 @@ body {
 /* ---- Neck ---- */
 .moose-neck {
     position: absolute;
-    width: 32px;
-    height: 56px;
+    width: 30px;
+    height: 54px;
     background: linear-gradient(90deg, #7B5A2A, #8B6A3A);
     border: 2px solid #3E2723;
-    border-radius: 6px 6px 0 0;
-    top: 40px;
-    left: 200px;
-    transform: rotate(-5deg);
+    border-radius: 8px 8px 0 0;
+    top: 36px;
+    left: 198px;
+    transform: rotate(-4deg);
     transform-origin: bottom center;
 }
 
 /* Dewlap (throat fold) */
 .moose-dewlap {
     position: absolute;
-    width: 22px;
-    height: 28px;
+    width: 20px;
+    height: 26px;
     background: #5A3A1A;
     border: 2px solid #3E2723;
     border-radius: 0 0 10px 10px;
-    top: 56px;
-    left: 206px;
+    top: 50px;
+    left: 202px;
     animation: dewlap-sway 3s ease-in-out infinite;
     transform-origin: top center;
 }
@@ -164,13 +164,13 @@ body {
 /* ---- Head ---- */
 .moose-head {
     position: absolute;
-    width: 44px;
-    height: 42px;
+    width: 42px;
+    height: 40px;
     background: linear-gradient(180deg, #8B6A3A 0%, #9B7A4A 100%);
     border: 2px solid #3E2723;
-    border-radius: 8px 10px 6px 6px;
-    top: 12px;
-    left: 210px;
+    border-radius: 8px 12px 6px 6px;
+    top: 8px;
+    left: 208px;
     animation: head-bob 2s ease-in-out infinite;
     transform-origin: bottom left;
 }
@@ -178,12 +178,12 @@ body {
 /* Snout */
 .moose-snout {
     position: absolute;
-    width: 30px;
-    height: 22px;
+    width: 28px;
+    height: 20px;
     background: linear-gradient(180deg, #5A3A1A, #4A2A0A);
     border: 2px solid #2A1A0A;
     border-radius: 6px 6px 10px 10px;
-    top: 22px;
+    top: 20px;
     left: 14px;
 }
 
@@ -191,7 +191,7 @@ body {
 .moose-snout::before {
     content: '';
     position: absolute;
-    width: 20px;
+    width: 18px;
     height: 4px;
     background: #6A4A1A;
     top: 2px;
@@ -207,12 +207,12 @@ body {
     height: 5px;
     background: #2A1A0A;
     border-radius: 50%;
-    top: 10px;
+    top: 9px;
     animation: nostril-flare 2s ease-in-out infinite;
 }
 
-.moose-nostril-left { left: 6px; }
-.moose-nostril-right { left: 16px; }
+.moose-nostril-left { left: 5px; }
+.moose-nostril-right { left: 15px; }
 
 /* Eye */
 .moose-eye {
@@ -221,7 +221,7 @@ body {
     height: 10px;
     background: #1A0A00;
     border-radius: 50%;
-    top: 10px;
+    top: 9px;
     left: 26px;
     animation: eye-blink 4s ease-in-out infinite;
 }
@@ -242,12 +242,12 @@ body {
 .moose-ear {
     position: absolute;
     width: 14px;
-    height: 18px;
+    height: 16px;
     background: #8B6A3A;
     border: 2px solid #3E2723;
     border-radius: 4px 4px 0 0;
-    top: -14px;
-    left: 6px;
+    top: -12px;
+    left: 4px;
     animation: ear-twitch 5s ease-in-out infinite;
 }
 
@@ -266,8 +266,8 @@ body {
 .moose-antlers {
     position: absolute;
     width: 80px;
-    height: 60px;
-    top: -50px;
+    height: 55px;
+    top: -45px;
     left: -18px;
     pointer-events: none;
 }
@@ -344,14 +344,14 @@ body {
     position: absolute;
     width: 120px;
     height: 50px;
-    top: 140px;
+    top: 130px;
     left: 100px;
 }
 
 .moose-leg {
     position: absolute;
     width: 14px;
-    height: 46px;
+    height: 44px;
     background: linear-gradient(180deg, #7B5A2A, #6B4A1A);
     border: 2px solid #3E2723;
     border-radius: 2px 2px 0 0;
@@ -399,11 +399,11 @@ body {
 .moose-tail {
     position: absolute;
     width: 12px;
-    height: 40px;
+    height: 38px;
     background: #6B4A1A;
     border: 2px solid #3E2723;
     border-radius: 4px;
-    top: 80px;
+    top: 74px;
     left: 78px;
     transform-origin: top center;
     animation: tail-wag 1s ease-in-out infinite;
@@ -430,8 +430,8 @@ body {
     background: linear-gradient(180deg, #FCDB05, #D4A800);
     border: 2px solid #8B6914;
     border-radius: 0 0 5px 5px;
-    top: 72px;
-    left: 210px;
+    top: 66px;
+    left: 208px;
     animation: bell-swing 1.5s ease-in-out infinite;
     transform-origin: top center;
 }
@@ -450,11 +450,11 @@ body {
 /* ---- Shadow ---- */
 .moose-shadow {
     position: absolute;
-    width: 150px;
-    height: 16px;
+    width: 140px;
+    height: 14px;
     background: rgba(0, 0, 0, 0.2);
     bottom: 0;
-    left: 90px;
+    left: 92px;
     border-radius: 50%;
     animation: shadow-pulse 1.2s ease-in-out infinite;
 }
@@ -481,7 +481,7 @@ body {
     background: #5D4037;
     border: 2px solid #3E2723;
     border-radius: 3px;
-    top: 76px;
+    top: 70px;
     left: 120px;
     z-index: 1;
 }
@@ -507,7 +507,7 @@ body {
     background: #B71C1C;
     border: 2px solid #7F0000;
     border-radius: 2px;
-    top: 78px;
+    top: 72px;
     left: 116px;
     background-image:
         linear-gradient(45deg, transparent 40%, #D32F2F 40%, #D32F2F 60%, transparent 60%),
@@ -587,17 +587,6 @@ body {
 @keyframes dust-3 {
     0% { transform: translate(0, 0) scale(0.8); opacity: 0.3; }
     100% { transform: translate(-8px, -22px) scale(0.05); opacity: 0; }
-}
-
-
-@keyframes dust-1 {
-    0% { transform: translate(0, 0) scale(1); opacity: 0.7; }
-    100% { transform: translate(-40px, -20px) scale(0.15); opacity: 0; }
-}
-
-@keyframes dust-2 {
-    0% { transform: translate(0, 0) scale(1); opacity: 0.6; }
-    100% { transform: translate(25px, -25px) scale(0.25); opacity: 0; }
 }
 
 .loading-text {
@@ -1326,6 +1315,42 @@ textarea {
     padding-top: 12px;
     border-top: 3px solid var(--mc-border);
     margin-top: 12px;
+}
+
+.chat-controls .chat-image-preview img {
+    max-width: 200px;
+    max-height: 120px;
+    border: 2px solid var(--mc-border);
+    border-radius: 4px;
+    image-rendering: auto;
+}
+
+.chat-image-preview {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    background: var(--muted);
+    border-radius: 4px;
+    font-size: 9px;
+    flex: 1;
+}
+
+.chat-image-preview img {
+    max-width: 200px;
+    max-height: 120px;
+    border: 2px solid var(--mc-border);
+    border-radius: 4px;
+    image-rendering: auto;
+}
+
+.chat-msg-body .chat-image-preview {
+    margin-bottom: 8px;
+}
+
+.chat-msg-body .chat-msg-text {
+    white-space: pre-wrap;
+    word-break: break-word;
 }
 
 .chat-controls textarea {

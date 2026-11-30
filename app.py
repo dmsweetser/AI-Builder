@@ -1063,7 +1063,10 @@ def api_get_chat(chat_id):
 def api_send_message(chat_id):
     data = request.get_json(silent=True) or {}
     message = data.get("content", data.get("message", ""))
-    if not message:
+    image_data = data.get("image", "")
+
+    # Validate: need at least content or image
+    if not message and not image_data:
         return jsonify({"error": "Missing message content"}), 400
 
     chat_path = os.path.join(CHATS_DIR, f"{chat_id}.json")
@@ -1074,14 +1077,21 @@ def api_send_message(chat_id):
         with open(chat_path, "r", encoding="utf-8") as f:
             chat_data = json.load(f)
 
-        if chat_data["messages"] and chat_data["messages"][-1].get("role") == "user" and chat_data["messages"][-1].get("content") == message:
+        # Check for duplicate message to prevent double-sends from SSE
+        last_user = chat_data["messages"][-1] if chat_data["messages"] else None
+        if (last_user and last_user.get("role") == "user" and
+                last_user.get("content") == message and last_user.get("image") == image_data):
             chat_data["messages"].pop()
 
-        chat_data["messages"].append({"role": "user", "content": message})
+        msg_entry = {"role": "user", "content": message}
+        if image_data:
+            msg_entry["image"] = image_data
+        chat_data["messages"].append(msg_entry)
         chat_data["timestamp"] = datetime.now().isoformat()
         with open(chat_path, "w", encoding="utf-8") as f:
             json.dump(chat_data, f, indent=2)
 
+        # Build prompt parts (text only for the prompt history)
         messages = chat_data["messages"]
         prompt_parts = []
         for msg in messages:
@@ -1104,9 +1114,27 @@ def api_send_message(chat_id):
                 model_name = Config.get_custom_model_name()
                 if not all([endpoint_url, model_name]):
                     raise ValueError("Missing custom endpoint credentials")
+
+                # Build OpenAI-format messages for the LLM
                 openai_messages = []
                 for msg in chat_data["messages"]:
-                    openai_messages.append({"role": msg["role"], "content": msg["content"]})
+                    openai_msg = {"role": msg["role"], "content": msg["content"]}
+                    # If the message has an image, attempt multimodal format
+                    if msg.get("image"):
+                        openai_msg["content"] = [
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": msg["image"]}
+                            }
+                        ]
+                        # Append the text content as a second part
+                        if msg["content"]:
+                            openai_msg["content"].insert(0, {
+                                "type": "text",
+                                "text": msg["content"]
+                            })
+                    openai_messages.append(openai_msg)
+
                 payload = {
                     "model": model_name,
                     "messages": openai_messages,
@@ -1152,8 +1180,67 @@ def api_send_message(chat_id):
                 chat_data["timestamp"] = datetime.now().isoformat()
                 with open(chat_path, "w", encoding="utf-8") as f:
                     json.dump(chat_data, f, indent=2)
-            except Exception as e:
-                yield f"Error: {str(e)}"
+            except Exception as _e:
+                # If multimodal (image) call failed, retry with text-only.
+                # This handles cloud APIs that don't support vision/image_url.
+                _fallback_ok = False
+                try:
+                    _fallback_messages = []
+                    for msg in chat_data["messages"]:
+                        if msg.get("image"):
+                            # Build a text-only message: prepend image hint
+                            _img_info = " (image attached)" if msg.get("image", "").startswith("data:") else ""
+                            _fallback_text = (f"{msg['content']}{_img_info}" if msg["content"]
+                                              else f"[Image attached — your endpoint may not support images]")
+                            _fallback_messages.append({"role": msg["role"], "content": _fallback_text})
+                        else:
+                            _fallback_messages.append({"role": msg["role"], "content": msg["content"]})
+
+                    _fallback_payload = {
+                        "model": model_name,
+                        "messages": _fallback_messages,
+                        "stream": True,
+                    }
+                    _fallback_data = json.dumps(_fallback_payload).encode('utf-8')
+                    _fallback_req = urllib.request.Request(
+                        endpoint_url, data=_fallback_data,
+                        headers=headers, method='POST'
+                    )
+                    with urllib.request.urlopen(_fallback_req, context=context, timeout=300) as _response:
+                        _fallback_content = ""
+                        for _line in _response:
+                            _line = _line.decode('utf-8').strip()
+                            if not _line.startswith('data: '):
+                                continue
+                            _dstr = _line[6:]
+                            if _dstr == '[DONE]':
+                                break
+                            try:
+                                _chunk = json.loads(_dstr)
+                                _delta = _chunk.get('choices', [{}])[0].get('delta', {})
+                                _c = _delta.get('content', '')
+                                if _c:
+                                    _fallback_content += _c
+                                    _prefix = "[Retried without image] " if _fallback_content == _c else ""
+                                    yield _prefix + _c
+                                    if len(_fallback_content) % 20 == 0:
+                                        chat_data["messages"] = [m for m in chat_data["messages"] if m["role"] != "assistant"]
+                                        chat_data["messages"].append({"role": "assistant", "content": _fallback_content})
+                                        chat_data["timestamp"] = datetime.now().isoformat()
+                                        with open(chat_path, "w", encoding="utf-8") as f:
+                                            json.dump(chat_data, f, indent=2)
+                            except json.JSONDecodeError:
+                                continue
+                        chat_data["messages"] = [m for m in chat_data["messages"] if m["role"] != "assistant"]
+                        chat_data["messages"].append({"role": "assistant", "content": _fallback_content})
+                        chat_data["timestamp"] = datetime.now().isoformat()
+                        with open(chat_path, "w", encoding="utf-8") as f:
+                            json.dump(chat_data, f, indent=2)
+                        _fallback_ok = True
+                except Exception:
+                    pass
+                if not _fallback_ok:
+                    yield f"Error: {str(_e)}"
 
         return Response(generate(), mimetype='text/plain')
     except Exception as e:
