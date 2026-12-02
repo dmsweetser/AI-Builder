@@ -200,6 +200,11 @@ class LLMClient:
         # This prevents the very first chunk (which can easily be >2000 chars
         # in a single stream frame) from triggering the runaway guard.
         _chars_since_marker = -1  # -1 = haven't started counting yet
+        # Separate counter for reasoning_content — reasoning is expected to be
+        # long (model's internal thinking) and should never trigger the runaway
+        # guard.  We track it independently so it can't bleed into the content
+        # counter.
+        _reasoning_chars = -1
         try:
             # Use http.client directly so we can set a socket timeout that
             # lets us check the stop event between network reads.
@@ -332,39 +337,28 @@ class LLMClient:
                                             )
                                             content = content[:_RUNAWAY_CHAR_THRESHOLD]
                                             break
-                            # Runaway guard on reasoning_content (thinking/chains-of-thought).
-                            # Models with native thinking (e.g. Qwen) stream reasoning first,
-                            # then content. The guard above only watches 'content', so
-                            # reasoning blocks can silently exceed the threshold.
+                            # Reasoning content (thinking/chains-of-thought) is
+                            # tracked independently from the content runaway
+                            # counter so that long model thinking never triggers
+                            # a false-positive runaway warning.
                             r = delta.get('reasoning_content')
                             if r:
                                 if _RUNAWAY_CHAR_THRESHOLD > 0:
                                     if '[TOOL_START]' in r:
-                                        _chars_since_marker = 0
-                                    elif _chars_since_marker == -1:
+                                        _reasoning_chars = 0
+                                    elif _reasoning_chars == -1:
                                         if len(r) > 0:
-                                            _chars_since_marker = len(r)
-                                    elif _chars_since_marker == 0:
+                                            _reasoning_chars = len(r)
+                                    elif _reasoning_chars == 0:
                                         if len(r) > 0:
-                                            _chars_since_marker += len(r)
-                                            if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
+                                            _reasoning_chars += len(r)
+                                            if _reasoning_chars > _RUNAWAY_CHAR_THRESHOLD:
                                                 logging.warning(
                                                     f"Runaway reasoning truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
                                                     f"with no tool call start (step {step}). "
-                                                    f"Response length: {len(content)} chars."
+                                                    f"Response length: {len(content)} chars. (reasoning only — content not affected)"
                                                 )
-                                                content = content[:_RUNAWAY_CHAR_THRESHOLD]
                                                 break
-                                    else:
-                                        _chars_since_marker += len(r)
-                                        if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
-                                            logging.warning(
-                                                f"Runaway reasoning truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
-                                                f"with no tool call start (step {step}). "
-                                                f"Response length: {len(content)} chars."
-                                            )
-                                            content = content[:_RUNAWAY_CHAR_THRESHOLD]
-                                            break
                             # Collect reasoning as fallback (only when content is empty)
                             r = delta.get('reasoning_content')
                             if r:
