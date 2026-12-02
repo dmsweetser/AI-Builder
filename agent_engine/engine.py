@@ -99,17 +99,11 @@ def _init_status_file(output_dir: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Global: disable thinking/reasoning on every LLM call.
-# ---------------------------------------------------------------------------
-_DISABLE_THINKING = True
-
-# ---------------------------------------------------------------------------
 # Runaway-token guard: if the LLM produces more than this many chars without
 # emitting a tool-call marker, the response is truncated and the engine will
 # retry on the next loop iteration (the format reminder will be re-sent).
 # ---------------------------------------------------------------------------
-# ~2000 chars ≈ 500 tokens — enough room for a complete tool call block.
-_RUNAWAY_CHAR_THRESHOLD = 2000
+_RUNAWAY_CHAR_THRESHOLD = 5000
 
 
 class LLMClient:
@@ -120,11 +114,12 @@ class LLMClient:
     MAX_CALL_TIME = 7200  # seconds - hard timeout per LLM call
 
     def __init__(self, max_context_tokens: int = 0, max_output_tokens: int = 0,
-                 audit_dir: Optional[str] = None):
+                 audit_dir: Optional[str] = None, stop_event=None):
         self._prompt_file_counter = 0
         self._max_context_tokens = max_context_tokens
         self._max_output_tokens = max_output_tokens
         self._audit_dir = audit_dir
+        self._stop_event = stop_event  # Optional: signal to abort mid-stream
         if self._audit_dir:
             os.makedirs(self._audit_dir, exist_ok=True)
 
@@ -169,7 +164,6 @@ class LLMClient:
           - 'raw_request': the full request JSON (truncated to 3000 chars)
           - 'raw_response': the full response text (truncated to 2000 chars)
         """
-        import urllib.request
         import ssl
 
         endpoint_url = EngineConfig.get_custom_endpoint_url()
@@ -211,10 +205,6 @@ class LLMClient:
             "messages": openai_messages,
             "stream": True,
         }
-        # Disable thinking/reasoning — we only want direct tool-call output.
-        if _DISABLE_THINKING:
-            payload["store"] = False
-            payload["metadata"] = {"thinking": "disabled"}
         # Stop the model from generating after a complete tool call block.
         # The LLM is told in the system prompt it will be cut off after
         # [TOOL_END], so it should produce exactly one tool call and stop.
@@ -238,93 +228,153 @@ class LLMClient:
             context = ssl._create_unverified_context()
 
         data = json.dumps(payload).encode('utf-8')
-        req = urllib.request.Request(
-            endpoint_url,
-            data=data,
-            headers=headers,
-            method='POST',
-        )
 
         content = ""
         reasoning = ""
         call_start = time.time()
-        _chars_since_marker = 0  # chars since last TOOL_START/TOOL_END marker
-        _in_tool_block = False   # True once we've seen [TOOL_START]
-        _tool_block_chars = 0    # chars accumulated inside the current tool block
+        # Sentinel: -1 means "haven't started counting yet".
+        # This prevents the very first chunk (which can easily be >2000 chars
+        # in a single stream frame) from triggering the runaway guard.
+        _chars_since_marker = -1
         try:
-            with urllib.request.urlopen(req, context=context, timeout=timeout) as response:
-                for line in response:
-                    # Check for hard timeout
-                    if time.time() - call_start > self.MAX_CALL_TIME:
-                        logging.warning(
-                            f"LLM call timed out after {self.MAX_CALL_TIME}s "
-                            f"(step {step})"
-                        )
+            # Use http.client directly so we can set a socket timeout that
+            # lets us check the stop event between network reads.
+            # Use the configured timeout so slow models can produce output
+            # without triggering socket timeouts, while still allowing the
+            # stop event to be checked periodically.
+            import http.client as _http_client
+            from urllib.parse import urlparse as _urlparse
+
+            parsed = _urlparse(endpoint_url)
+            # Use config timeout for socket timeout; clamp minimum to 30s so
+            # we don't disconnect from very small timeout values.
+            _socket_timeout = max(30, int(timeout))
+            if parsed.scheme == "https":
+                conn = _http_client.HTTPSConnection(
+                    parsed.hostname,
+                    port=parsed.port or 443,
+                    context=context,
+                    timeout=_socket_timeout,
+                )
+            else:
+                conn = _http_client.HTTPConnection(
+                    parsed.hostname,
+                    port=parsed.port or 80,
+                    timeout=_socket_timeout,
+                )
+
+            # Build request headers
+            req_headers = {"Content-Type": "application/json"}
+            if api_key:
+                req_headers["Authorization"] = f"Bearer {api_key}"
+
+            conn.request(
+                "POST",
+                parsed.path or "/",
+                body=data,
+                headers=req_headers,
+            )
+
+            with conn.getresponse() as response:
+                buf = ""
+                while True:
+                    # Check for user-initiated stop signal at a regular interval
+                    now = time.time()
+                    if (self._stop_event and self._stop_event.is_set() or
+                            now - call_start > self.MAX_CALL_TIME):
+                        if self._stop_event and self._stop_event.is_set():
+                            logging.info("Stop event set during LLM streaming — aborting.")
+                        elif now - call_start > self.MAX_CALL_TIME:
+                            logging.warning(
+                                f"LLM call timed out after {self.MAX_CALL_TIME}s "
+                                f"(step {step})"
+                            )
                         break
 
-                    line = line.decode('utf-8').strip()
-                    if not line.startswith('data: '):
-                        continue
-                    data_str = line[6:]
-                    if data_str == '[DONE]':
+                    chunk = response.read(4096)
+                    if not chunk:
                         break
-                    try:
-                        chunk = json.loads(data_str)
-                        delta = chunk.get('choices', [{}])[0].get('delta', {})
-                        # Prefer 'content' for the final response. Some models
-                        # (e.g. Qwen with native thinking) only output
-                        # 'reasoning_content' and never emit 'content'.
-                        # In that case, fall back to the reasoning stream.
-                        c = delta.get('content')
-                        if c:
-                            content += c
-                            if response_file and len(content) % 100 == 0:
-                                with open(response_file, 'w', encoding='utf-8') as rf:
-                                    rf.write(content)
-                            # Early cutoff: if a complete tool call block is present,
-                            # stop reading the stream — the model has finished its
-                            # response and will be stopped by the `stop` parameter.
-                            if '[TOOL_START]' in content and '[TOOL_END]' in content:
-                                break
-                            # Runaway guard: only reset the counter when we see a
-                            # tool-call marker.  If the LLM produces too many chars
-                            # without emitting a tool call, truncate and stop so the
-                            # engine retries on the next iteration.
-                            if _RUNAWAY_CHAR_THRESHOLD > 0:
-                                # Check for tool call markers
-                                if '[TOOL_START]' in c:
-                                    _in_tool_block = True
-                                    _chars_since_marker = 0
-                                elif '[TOOL_END]' in c:
-                                    _in_tool_block = False
-                                    _chars_since_marker = 0
-                                elif _in_tool_block:
-                                    # Inside a tool block — accumulate but don't
-                                    # count toward runaway (tool bodies can be long)
-                                    pass
-                                else:
-                                    # Outside any tool block — count chars
-                                    _chars_since_marker += len(c)
-                                    if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
-                                        # Truncate to force a retry — the LLM produced
-                                        # text without a tool call within the budget
-                                        logging.warning(
-                                            f"Runaway response truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
-                                            f"with no tool call (step {step}). "
-                                            f"Response length: {len(content)} chars."
-                                        )
-                                        content = content[:_RUNAWAY_CHAR_THRESHOLD]
-                                        break
-                        # Collect reasoning as fallback (only when content is empty)
-                        r = delta.get('reasoning_content')
-                        if r:
-                            reasoning += r
-                    except json.JSONDecodeError:
-                        continue
-        except _urllib_error.HTTPError as e:
-            body = e.read().decode('utf-8', errors='replace') if hasattr(e, 'read') else ''
-            raise EngineError(f"Custom endpoint HTTP {e.code}: {body}")
+
+                    buf += chunk.decode('utf-8', errors='replace')
+
+                    # Process complete lines from the buffer
+                    while '\n' in buf:
+                        line, buf = buf.split('\n', 1)
+                        line = line.strip()
+                        if not line.startswith('data: '):
+                            continue
+                        data_str = line[6:]
+                        if data_str == '[DONE]':
+                            buf = ""  # clear buffer on DONE
+                            break
+                        try:
+                            sdata = json.loads(data_str)
+                            delta = sdata.get('choices', [{}])[0].get('delta', {})
+                            # Prefer 'content' for the final response. Some models
+                            # (e.g. Qwen with native thinking) only output
+                            # 'reasoning_content' and never emit 'content'.
+                            # In that case, fall back to the reasoning stream.
+                            c = delta.get('content')
+                            if c:
+                                content += c
+                                if response_file and len(content) % 100 == 0:
+                                    with open(response_file, 'w', encoding='utf-8') as rf:
+                                        rf.write(content)
+                                # Early cutoff: if a complete tool call block is present,
+                                # stop reading the stream — the model has finished its
+                                # response and will be stopped by the `stop` parameter.
+                                if '[TOOL_START]' in content and '[TOOL_END]' in content:
+                                    break
+                                # Runaway guard: watch for the START of a tool call.
+                                # If the model produces more than the threshold without
+                                # emitting [TOOL_START], truncate so the engine retries
+                                # on the next iteration (the format reminder will be
+                                # re-sent).  Once [TOOL_START] is seen, stop counting
+                                # — the model is producing a valid tool call now.
+                                if _RUNAWAY_CHAR_THRESHOLD > 0:
+                                    if '[TOOL_START]' in c:
+                                        # Tool call has started — stop the runaway
+                                        # counter; the block will be caught by the
+                                        # [TOOL_END] early-cutoff above.
+                                        _chars_since_marker = 0
+                                    elif _chars_since_marker == -1:
+                                        # First chunk without [TOOL_START] — begin
+                                        # counting.  We use -1 as a sentinel so the
+                                        # very first chunk can't trigger the threshold
+                                        # on its own (streaming frames can exceed 2000
+                                        # chars).
+                                        _chars_since_marker = len(c)
+                                    elif _chars_since_marker == 0:
+                                        # First chunk after seeing [TOOL_START] —
+                                        # start counting toward the threshold again.
+                                        _chars_since_marker += len(c)
+                                        if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
+                                            logging.warning(
+                                                f"Runaway response truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
+                                                f"with no tool call start (step {step}). "
+                                                f"Response length: {len(content)} chars."
+                                            )
+                                            content = content[:_RUNAWAY_CHAR_THRESHOLD]
+                                            break
+                                    else:
+                                        # Already counting toward threshold.
+                                        _chars_since_marker += len(c)
+                                        if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
+                                            logging.warning(
+                                                f"Runaway response truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
+                                                f"with no tool call start (step {step}). "
+                                                f"Response length: {len(content)} chars."
+                                            )
+                                            content = content[:_RUNAWAY_CHAR_THRESHOLD]
+                                            break
+                            # Collect reasoning as fallback (only when content is empty)
+                            r = delta.get('reasoning_content')
+                            if r:
+                                reasoning += r
+                        except json.JSONDecodeError:
+                            continue
         except Exception as e:
+            # http.client doesn't have HTTPError; map socket/connection errors
             raise EngineError(f"Custom endpoint call failed: {e}")
 
         # If the model only outputs reasoning_content (no 'content' chunks),
@@ -661,58 +711,69 @@ def parse_tool_calls(response: str, prefix: str = "") -> List[Tuple[str, Dict[st
         [<prefix>_PARAM_VALUE]
         .
         [<prefix>_TOOL_END]
+
+    When a prefix is set, this tries the prefixed form first, then falls back
+    to the unprefixed form — so the engine works with both real LLMs that
+    emit standard markers and mock servers that do the same.
     """
     # Strip code blocks before parsing
     response = _strip_code_blocks(response)
 
-    # Get the markers for this instance
-    markers = _prefixed_markers(prefix)
-    m_start = markers["TOOL_START"]
-    m_end = markers["TOOL_END"]
-    m_name = markers["TOOL_NAME"]
-    m_pname = markers["PARAM_NAME"]
-    m_pval = markers["PARAM_VALUE"]
-    m_pend = markers["PARAM_END"]
-    m_rat = markers["RATIONALE"]
-
-    # Normalize LLM quirks: treat [PARAM_END] (or prefixed) as [TOOL_END]
-    normalized = response.replace(m_pend, m_end)
-
-    # Build regex patterns using the actual marker strings
-    # Standard pattern: [TOOL_START]...[TOOL_NAME]\nname\n...[TOOL_END]
-    tool_pattern = re.escape(m_start) + r'\s*' + re.escape(m_name) + r'\s*\n(.*?)\n(.*?)' + re.escape(m_end)
-
-    tool_matches = list(re.finditer(tool_pattern, normalized, re.DOTALL))
-
     calls = []
 
-    def _process_match(tool_name: str, params_block: str):
-        tool_name = tool_name.strip()
-        # Reject tool names that look like parameter/rationale markers
-        # Check both bracketed and unbracketed forms
-        marker_names = (m_pname, m_pval, m_rat, m_end, m_name,
-                        m_pname.strip('[]'), m_pval.strip('[]'),
-                        m_rat.strip('[]'), m_end.strip('[]'), m_name.strip('[]'))
-        if tool_name in marker_names:
-            return
-        rationale = _extract_rationale(params_block, m_rat, m_end)
-        params_block = re.sub(re.escape(m_rat) + r'.*?$', '', params_block, flags=re.DOTALL)
-        params = _parse_params(params_block, m_pname, m_pval, m_end)
-        if tool_name and params is not None:
-            # Strip instance prefix if present
-            if prefix and tool_name.startswith(prefix + '_'):
-                tool_name = tool_name[len(prefix) + 1:]
-            calls.append((tool_name, params, rationale))
-        elif tool_name and params is None:
-            # Tool with no parameters (with or without rationale) — still valid.
-            # _parse_params returns None for an empty params_block; treat it
-            # as an empty dict so tools like list_directory with no required
-            # params are not silently dropped.
-            if prefix and tool_name.startswith(prefix + '_'):
-                tool_name = tool_name[len(prefix) + 1:]
-            calls.append((tool_name, {}, rationale))
+    def _build_parser(pref: str):
+        """Build a parser instance for a given prefix (may be empty)."""
+        markers = _prefixed_markers(pref)
+        m_start = markers["TOOL_START"]
+        m_end = markers["TOOL_END"]
+        m_name = markers["TOOL_NAME"]
+        m_pname = markers["PARAM_NAME"]
+        m_pval = markers["PARAM_VALUE"]
+        m_pend = markers["PARAM_END"]
+        m_rat = markers["RATIONALE"]
 
-    # Prefer standard matches; fall back to alt matches if no standard matches found
+        # Normalize LLM quirks: treat [PARAM_END] (or prefixed) as [TOOL_END]
+        normalized = response.replace(m_pend, m_end)
+
+        # Build regex patterns
+        tool_pattern = re.escape(m_start) + r'\s*' + re.escape(m_name) + r'\s*\n(.*?)\n(.*?)' + re.escape(m_end)
+        tool_matches = list(re.finditer(tool_pattern, normalized, re.DOTALL))
+
+        def _process_match(tool_name: str, params_block: str):
+            tool_name = tool_name.strip()
+            marker_names = (m_pname, m_pval, m_rat, m_end, m_name,
+                            m_pname.strip('[]'), m_pval.strip('[]'),
+                            m_rat.strip('[]'), m_end.strip('[]'), m_name.strip('[]'))
+            if tool_name in marker_names:
+                return
+            rationale = _extract_rationale(params_block, m_rat, m_end)
+            params_block = re.sub(re.escape(m_rat) + r'.*?$', '', params_block, flags=re.DOTALL)
+            params = _parse_params(params_block, m_pname, m_pval, m_end)
+            if tool_name and params is not None:
+                if pref and tool_name.startswith(pref + '_'):
+                    tool_name = tool_name[len(pref) + 1:]
+                calls.append((tool_name, params, rationale))
+            elif tool_name and params is None:
+                if pref and tool_name.startswith(pref + '_'):
+                    tool_name = tool_name[len(pref) + 1:]
+                calls.append((tool_name, {}, rationale))
+
+        return tool_matches, _process_match
+
+    # Try prefixed form first (when prefix is set), then fall back to unprefixed
+    if prefix:
+        tool_matches, _process_match = _build_parser(prefix)
+        if tool_matches:
+            for match in tool_matches:
+                tool_name = match.group(1).strip()
+                params_block = match.group(2)
+                _process_match(tool_name, params_block)
+            return calls
+        # Fallback: try without prefix
+        tool_matches, _process_match = _build_parser("")
+    else:
+        tool_matches, _process_match = _build_parser("")
+
     if tool_matches:
         for match in tool_matches:
             tool_name = match.group(1).strip()
@@ -829,22 +890,36 @@ def is_done(response: str, prefix: str = "") -> Tuple[bool, str]:
     if prefix:
         task_names.append(f"{prefix}_task_completed")
 
-    for task_name in task_names:
-        task_match = re.search(
-            re.escape(m_start) + r'.*?' + re.escape(m_name) + r'\s*' + re.escape(task_name) + r'\s.*?' + re.escape(m_end),
-            response,
-            flags=re.DOTALL,
-        )
-        if task_match:
-            # Extract the summary from the task_completed tool call
-            summary_match = re.search(
-                re.escape(m_pval) + r'\s*(.*?)\s*' + re.escape(m_end),
-                task_match.group(0),
-                re.DOTALL,
+    def _check_with_prefix(pref: str, resp: str):
+        """Search for task_completed in resp using the given prefix's markers."""
+        pmarkers = _prefixed_markers(pref)
+        pm_start = pmarkers["TOOL_START"]
+        pm_end = pmarkers["TOOL_END"]
+        pm_name = pmarkers["TOOL_NAME"]
+        pm_pval = pmarkers["PARAM_VALUE"]
+        for task_name in task_names:
+            task_match = re.search(
+                re.escape(pm_start) + r'.*?' + re.escape(pm_name) + r'\s*' + re.escape(task_name) + r'\s.*?' + re.escape(pm_end),
+                resp,
+                flags=re.DOTALL,
             )
-            if summary_match:
-                return True, summary_match.group(1).strip()
-    return False, ""
+            if task_match:
+                summary_match = re.search(
+                    re.escape(pm_pval) + r'\s*(.*?)\s*' + re.escape(pm_end),
+                    task_match.group(0),
+                    re.DOTALL,
+                )
+                if summary_match:
+                    return True, summary_match.group(1).strip()
+        return False, ""
+
+    # Try prefixed form first (when prefix is set), then fall back to unprefixed
+    if prefix:
+        done, summary = _check_with_prefix(prefix, response)
+        if done:
+            return True, summary
+        return _check_with_prefix("", response)
+    return _check_with_prefix("", response)
 
 
 # ====================================================================
@@ -1024,6 +1099,7 @@ class AgentEngine:
             max_context_tokens=self.max_context_tokens,
             max_output_tokens=self.max_output_tokens,
             audit_dir=self.audit_dir,
+            stop_event=stop_event,
         )
 
         # Conversation history
@@ -1267,13 +1343,11 @@ class AgentEngine:
     def _update_status(self, status: str, **extra) -> None:
         """Update status.json with the current status, preserving existing fields."""
         existing = _read_status_file(self.output_dir)
-        status_data = {
-            "status": status,
-            "step": self.step_count,
-            "timestamp": time.time(),
-        }
-        status_data.update(existing)
-        status_data.update(extra)
+        status_data = dict(existing)  # Start with existing fields
+        status_data["status"] = status  # Apply new status (prevents overwriting)
+        status_data["step"] = self.step_count
+        status_data["timestamp"] = time.time()
+        status_data.update(extra)  # Add any extra fields (error, summary, etc.)
         _write_status_file(self.output_dir, status_data)
 
     def run(self) -> Dict[str, Any]:
@@ -1475,13 +1549,24 @@ class AgentEngine:
                 # [TOOL_START]...[TOOL_END] blocks (or prefixed variants).
                 # This keeps conversation history clean and prevents the LLM from
                 # seeing its own stray text on subsequent turns.
-                m_start = _marker(self.instance_prefix, "TOOL_START")
-                m_end = _marker(self.instance_prefix, "TOOL_END")
+                # Try prefixed markers first, fall back to unprefixed.
+                m_start_pref = _marker(self.instance_prefix, "TOOL_START")
+                m_end_pref = _marker(self.instance_prefix, "TOOL_END")
+                m_start_std = "[TOOL_START]"
+                m_end_std = "[TOOL_END]"
+
                 tool_blocks = re.findall(
-                    re.escape(m_start) + r'.*?' + re.escape(m_end),
+                    re.escape(m_start_pref) + r'.*?' + re.escape(m_end_pref),
                     cleaned,
                     flags=re.DOTALL,
                 )
+                if not tool_blocks:
+                    # Fallback: try standard (unprefixed) markers
+                    tool_blocks = re.findall(
+                        re.escape(m_start_std) + r'.*?' + re.escape(m_end_std),
+                        cleaned,
+                        flags=re.DOTALL,
+                    )
                 # Keep only tool blocks (task_completed will be extracted via is_done)
                 cleaned_parts = list(tool_blocks)
                 cleaned_response = "\n\n".join(cleaned_parts).strip()

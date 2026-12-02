@@ -726,6 +726,9 @@
                         // Always restart polling when a continuation starts.
                         if (_viewPollInterval) clearInterval(_viewPollInterval);
                         _viewPollInterval = setInterval(pollView, 3000);
+                        // Immediate re-fetch so we don't wait up to 3s for the first
+                        // update to appear after the inject continuation starts.
+                        setTimeout(function() { pollView(); }, 800);
                     } else {
                         const container = document.getElementById('view-steps');
                         const entry = document.createElement('div');
@@ -738,6 +741,8 @@
                         // Ensure polling is active even for non-continuation injects
                         if (_viewPollInterval) clearInterval(_viewPollInterval);
                         _viewPollInterval = setInterval(pollView, 3000);
+                        // Immediate re-fetch so new steps appear quickly
+                        setTimeout(function() { pollView(); }, 800);
                     }
                     setTimeout(function () {
                         btn.disabled = false;

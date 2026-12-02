@@ -86,6 +86,12 @@ _worker_wake = threading.Event()  # Signals workers to check the queue
 _sse_event_queues: Dict[str, queue.Queue] = {}
 _sse_event_queues_lock = threading.Lock()
 
+# Track the currently running engine's stop event so the stop
+# endpoint can actually signal it (the engine only checks at the
+# top of its loop, but the LLM client also checks during streaming).
+_running_stop_events: Dict[str, threading.Event] = {}
+_running_stop_events_lock = threading.Lock()
+
 # ---------------------------------------------------------------------------
 # Per-project concurrency guard.
 #
@@ -373,6 +379,9 @@ def worker():
                 # Create a per-engine stop event so that interrupting one
                 # engine (via inject) doesn't affect others.
                 engine_stop = threading.Event()
+                # Register the stop event so the stop endpoint can signal it
+                with _running_stop_events_lock:
+                    _running_stop_events[job_id] = engine_stop
                 result = run_with_agent_engine(project, output_dir=output_dir, stop_event=engine_stop)
                 job_history[-1]["status"] = result.get("status", "completed")
                 job_history[-1]["summary"] = result.get("summary", "")
@@ -692,11 +701,21 @@ def api_reset_project(pid):
 def _kill_job_for_project(pid):
     """Kill a running or queued job for a project."""
     global running_jobs
+    # Find the running job for this project and set its stop event
     with job_queue_lock:
         # Remove from queue
         job_queue[:] = [j for j in job_queue if j["project_id"] != pid]
-        # Remove running job only for this project
+        # Find the running job for this project to signal stop
+        running_job = next((v for v in running_jobs.values() if v.get("project_id") == pid), None)
         running_jobs = {k: v for k, v in running_jobs.items() if v.get("project_id") != pid}
+    # Signal the engine's stop event so it doesn't keep running during LLM calls
+    if running_job and running_job.get("job_id"):
+        job_id = running_job["job_id"]
+        with _running_stop_events_lock:
+            stop_event = _running_stop_events.pop(job_id, None)
+        if stop_event:
+            stop_event.set()
+            logging.info(f"Set stop event for job {job_id}")
     # Release the per-project lock so a new run can start
     proj_lock = _get_project_lock(pid)
     if proj_lock.locked():
@@ -906,6 +925,12 @@ def api_stop_running():
             proj_lock = _get_project_lock(job_to_stop["project_id"])
             if proj_lock.locked():
                 proj_lock.release()
+            # Signal the engine's stop event
+            with _running_stop_events_lock:
+                stop_event = _running_stop_events.pop(job_to_stop["job_id"], None)
+            if stop_event:
+                stop_event.set()
+                logging.info(f"Set stop event for running job {job_to_stop['job_id']}")
         running_jobs.clear()
 
     start_worker()
@@ -3094,12 +3119,17 @@ def _find_available_port(start_port=5056, max_attempts=50):
 import webbrowser
 import threading
 
-# --- Start Worker on App Start ---
+# ---------------------------------------------------------------------------
+# Logging: suppress verbose werkzeug/HTTP request logs so the console only
+# shows relevant application-level messages (info+).
+# ---------------------------------------------------------------------------
+logging.getLogger("werkzeug").setLevel(logging.ERROR)
+logging.getLogger("flask").setLevel(logging.ERROR)
 
-if __name__ == '__main__':
-    init_directories()
-    load_job_history()
-    load_settings()  # Initialize settings cache
+# --- Initialize settings at module load time so worker threads have access ---
+def _init_settings():
+    """Load settings and sync to engine config at module import time."""
+    load_settings()
     from agent_engine.config import set_global_settings
     set_global_settings(get_settings())
     # Sync shared tools dir to the tool registry
@@ -3109,8 +3139,16 @@ if __name__ == '__main__':
         shared_dir = get_settings().get('shared_tools_dir', '')
         if shared_dir:
             registry.set_shared_tools_dir(shared_dir)
+        else:
+            registry.set_shared_tools_dir('')
     except Exception:
         pass
+
+_init_settings()
+# --- Start Worker on App Start (when run directly) ---
+if __name__ == '__main__':
+    init_directories()
+    load_job_history()
     start_worker()
     _log_app_event("App started — worker thread launched")
 

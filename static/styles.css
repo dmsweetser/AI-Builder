@@ -211,8 +211,8 @@ body {
     animation: nostril-flare 2s ease-in-out infinite;
 }
 
-.moose-nostril-left { left: 5px; }
-.moose-nostril-right { left: 15px; }
+.moose-nostril-left { left: 18px; }
+.moose-nostril-right { left: 24px; }
 
 /* Eye */
 .moose-eye {
