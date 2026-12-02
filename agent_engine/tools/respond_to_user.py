@@ -2,7 +2,6 @@
 import os
 from typing import Dict
 from agent_engine.tools.base import BaseTool, ToolResult
-from agent_engine.config import _read_status_file, _write_status_file
 
 
 class RespondToUserTool(BaseTool):
@@ -18,13 +17,13 @@ class RespondToUserTool(BaseTool):
 
     def execute(self, params: Dict[str, str]) -> ToolResult:
         message = params["message"]
-        if self.output_dir:
-            try:
-                status = _read_status_file(self.output_dir)
-                status["last_user_message"] = message
-                _write_status_file(self.output_dir, status)
-            except OSError:
-                pass
+        # Store the last message in the repo for UI display
+        try:
+            from agent_engine import get_job_state_repo
+            repo = get_job_state_repo()
+            repo.set_status(self.job_id, "responded", last_user_message=message)
+        except Exception:
+            pass
         return ToolResult(
             True,
             message,

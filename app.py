@@ -998,7 +998,7 @@ def api_get_history():
                         break
 
         # Check the in-memory repo for real-time status (authoritative for running jobs)
-        # Fall back to status.json for historical jobs whose engine is no longer alive
+        # Historical jobs are resolved from job_history entries (step_history, status).
         repo = get_job_state_repo()
         for h in current_job_history:
             job_id = h.get("job_id", "")
@@ -1010,24 +1010,6 @@ def api_get_history():
                     h["status"] = current_status
                 elif current_status in ("completed", "error", "stopped", "max_steps_reached") and job_status not in ("pending_approval", "pending_user_input"):
                     h["status"] = current_status
-            else:
-                # Fallback: check status.json for historical jobs
-                output_dir = h.get("output_dir", "")
-                if not output_dir:
-                    continue
-                status_file = os.path.join(output_dir, "status.json")
-                if os.path.exists(status_file):
-                    try:
-                        with open(status_file, 'r', encoding='utf-8') as f:
-                            status_data = json.load(f)
-                        current_status = status_data.get("status", "running")
-                        job_status = h.get("status", "")
-                        if current_status in ("pending_approval", "pending_user_input"):
-                            h["status"] = current_status
-                        elif current_status in ("completed", "error", "stopped", "max_steps_reached") and job_status not in ("pending_approval", "pending_user_input"):
-                            h["status"] = current_status
-                    except Exception:
-                        pass
 
         # Strip step_history from the response — it can be stale or from a
         # different job.  The frontend fetches steps via the
@@ -1613,10 +1595,7 @@ def api_agent_inject():
     if not output_dir:
         return jsonify({"error": "Job not found"}), 404
 
-    # Path to status.json for this job (fallback for historical jobs)
-    status_file = os.path.join(output_dir, "status.json")
-
-    # Check job state — use the in-memory repo first, fall back to status.json
+    # Check job state — use the in-memory repo (authoritative)
     job_record = next((h for h in job_history if h.get("job_id") == job_id), None)
     is_completed = job_record and job_record.get("status") in ("completed", "stopped", "error", "max_steps_reached")
 
@@ -1626,16 +1605,6 @@ def api_agent_inject():
     status_is_pending_user_input = False
     if repo_state and repo_state.get("pending_user_input"):
         status_is_pending_user_input = True
-    else:
-        # Fallback: check status.json for historical jobs
-        try:
-            with open(status_file, 'r', encoding='utf-8') as f:
-                _status = json.load(f)
-            _pending = _status.get("pending_user_input")
-            if _pending and isinstance(_pending, dict) and "question" in _pending:
-                status_is_pending_user_input = True
-        except Exception:
-            pass
 
     is_pending_user_input = job_record and job_record.get("status") == "pending_user_input"
     # Treat as pending_user_input if EITHER source says so
@@ -1787,21 +1756,12 @@ def api_agent_inject():
         continue_thread = threading.Thread(target=_continue_engine, daemon=True)
         continue_thread.start()
 
-        # Update status.json to "running" so the VIEW page polling picks up
+        # Update the repo to "running" so the VIEW page polling picks up
         # the continuation immediately instead of still seeing "completed".
         try:
-            with open(status_file, 'r', encoding='utf-8') as f:
-                _st = json.load(f)
-            _st["status"] = "running"
-            _st["timestamp"] = time.time()
-            _tmp = status_file + ".tmp"
-            with open(_tmp, 'w', encoding='utf-8') as f:
-                json.dump(_st, f, indent=2, ensure_ascii=False)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(_tmp, status_file)
+            repo.set_status(job_id, "running", timestamp=time.time())
         except Exception:
-            logging.error(f"Failed to update status.json for continuation of job {job_id}", exc_info=True)
+            logging.error(f"Failed to update repo for continuation of job {job_id}", exc_info=True)
 
         _log_app_event(f"Continuation started for completed job {job_id}")
         return jsonify({"status": "injected", "continuation": True})
@@ -1810,22 +1770,13 @@ def api_agent_inject():
     # state and re-invoke the engine so the injected instruction is picked up
     # immediately instead of the agent hanging on the old question.
     if is_pending_user_input:
-        # Always clear pending_user_input from status.json first
+        # Always clear pending_user_input from the repo first
         os.makedirs(output_dir, exist_ok=True)
-        status_file = os.path.join(output_dir, "status.json")
         try:
-            with open(status_file, 'r', encoding='utf-8') as f:
-                status = json.load(f)
-            status.pop("pending_user_input", None)
-            status["status"] = "running"
-            tmp_file = status_file + ".tmp"
-            with open(tmp_file, 'w', encoding='utf-8') as f:
-                json.dump(status, f, indent=2, ensure_ascii=False)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_file, status_file)
+            repo.clear_pending_user_input(job_id)
+            repo.set_status(job_id, "running")
         except Exception:
-            logging.error(f"Failed to clear pending_user_input from status.json for job {job_id}", exc_info=True)
+            logging.error(f"Failed to clear pending_user_input from repo for job {job_id}", exc_info=True)
 
         if project_config:
             # Serialize resume threads per project — same double-click protection
@@ -2094,21 +2045,12 @@ def api_agent_inject():
     continue_thread = threading.Thread(target=_continue_engine, daemon=True)
     continue_thread.start()
 
-    # Update status.json to "running" so the VIEW page polling picks up
+    # Update the repo to "running" so the VIEW page polling picks up
     # the continuation immediately instead of still seeing the old status.
     try:
-        with open(status_file, 'r', encoding='utf-8') as f:
-            _st = json.load(f)
-        _st["status"] = "running"
-        _st["timestamp"] = time.time()
-        _tmp = status_file + ".tmp"
-        with open(_tmp, 'w', encoding='utf-8') as f:
-            json.dump(_st, f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(_tmp, status_file)
+        repo.set_status(job_id, "running", timestamp=time.time())
     except Exception:
-        logging.error(f"Failed to update status.json for injection of job {job_id}", exc_info=True)
+        logging.error(f"Failed to update repo for injection of job {job_id}", exc_info=True)
 
     _log_app_event(f"Inject — interrupted running job {job_id} and started continuation")
     return jsonify({"status": "injected", "continuation": True, "interrupted": True})
@@ -2163,45 +2105,29 @@ def api_agent_resume():
 
     if not output_dir:
         output_dir = os.path.join(_AIB_INSTANCE, job_id, "output")
-    status_file = os.path.join(output_dir, "status.json")
     os.makedirs(output_dir, exist_ok=True)
     try:
-        # Write the resume answer into status.json
-        try:
-            with open(status_file, 'r', encoding='utf-8') as f:
-                status = json.load(f)
-        except Exception:
-            status = {}
-        pending = status.get("pending_user_input")
-        if pending and isinstance(pending, dict):
-            pending["answer"] = user_input
-            tmp_file = status_file + ".tmp"
-            with open(tmp_file, 'w', encoding='utf-8') as f:
-                json.dump(status, f, indent=2, ensure_ascii=False)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_file, status_file)
+        # Write the resume answer into the in-memory repo
+        repo = get_job_state_repo()
+        repo.set_pending_user_input(job_id, "")
+        # Store the answer in the pending_user_input dict
+        repo_state = repo.get_raw(job_id)
+        if repo_state and repo_state.pending_user_input:
+            repo_state.pending_user_input["answer"] = user_input
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
     # If the job was in pending_user_input state, the engine thread has already
-    # returned. Re-invoke the engine so it picks up the resume_input file.
-    # Check both job_history (authoritative when up-to-date) and status.json
-    # (authoritative source of truth for the engine's own state). This handles
-    # the race condition where job_history hasn't been updated yet by the worker
-    # but status.json already reflects the pending_user_input state.
+    # returned. Re-invoke the engine so it picks up the resume input.
+    # Check both job_history and the repo for pending state.
     job_record = next((h for h in job_history if h.get("job_id") == job_id), None)
     status_is_pending = False
-    try:
-        with open(status_file, 'r', encoding='utf-8') as f:
-            _status = json.load(f)
-        _pending = _status.get("pending_user_input")
+    repo_state = repo.get(job_id)
+    if repo_state:
+        _pending = repo_state.get("pending_user_input")
         if _pending and isinstance(_pending, dict) and "answer" in _pending:
             status_is_pending = True
-            # Re-lookup job_record — it may have been added since the first lookup
             job_record = next((h for h in job_history if h.get("job_id") == job_id), job_record)
-    except Exception:
-        pass
     should_resume = False
     if job_record and project_config:
         if job_record.get("status") == "pending_user_input":
@@ -2412,7 +2338,7 @@ def api_agent_resend():
 
 @app.route("/api/job/<job_id>/status", methods=["GET"])
 def api_job_status_by_id(job_id):
-    """Get the current status of a job from status.json."""
+    """Get the current status of a job from the in-memory repo."""
     # Resolve the output directory for this job
     output_dir = None
     # Check history first
@@ -2431,19 +2357,16 @@ def api_job_status_by_id(job_id):
     if not output_dir:
         output_dir = os.path.join(_AIB_INSTANCE, job_id, "output")
 
-    status_file = os.path.join(output_dir, "status.json")
-    if os.path.exists(status_file):
-        try:
-            with open(status_file, 'r', encoding='utf-8') as f:
-                status_data = json.load(f)
-            # Add job_id for convenience
-            status_data["job_id"] = job_id
-            status_data["output_dir"] = output_dir
-            return jsonify(status_data)
-        except Exception as e:
-            return jsonify({"error": str(e), "job_id": job_id}), 500
+    # Check the in-memory repo first (authoritative for running jobs)
+    repo = get_job_state_repo()
+    repo_state = repo.get(job_id)
+    if repo_state:
+        result = dict(repo_state)
+        result["job_id"] = job_id
+        result["output_dir"] = output_dir
+        return jsonify(result)
 
-    # If no status.json, check job_history as fallback
+    # If no repo entry, check job_history as fallback
     for h in job_history:
         if h.get("job_id") == job_id:
             return jsonify({
@@ -2986,9 +2909,10 @@ def api_get_state():
     # 8. Live-view data: steps, status, pending tools, agent response
     # Keyed by job_id so the frontend can look up data for any active job
     live_data = {}
+    repo = get_job_state_repo()
     for rjid, rinfo in running_jobs_snapshot.items():
         output_dir = rinfo.get("output_dir", "")
-        job_live = {
+        job_live: Dict[str, Any] = {
             "job_steps": None,
             "job_status": None,
             "pending_tools": None,
@@ -3009,14 +2933,10 @@ def api_get_state():
                                 pass
                 job_live["job_steps"] = steps
 
-            # Load job status from status.json
-            status_file = os.path.join(output_dir, "status.json")
-            if os.path.exists(status_file):
-                try:
-                    with open(status_file, 'r', encoding='utf-8') as f:
-                        job_live["job_status"] = json.load(f)
-                except Exception:
-                    pass
+            # Load job status from the in-memory repo
+            repo_state = repo.get(rjid)
+            if repo_state:
+                job_live["job_status"] = repo_state
 
             # Load pending tools for the running job's project
             try:

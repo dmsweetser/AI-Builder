@@ -11,7 +11,7 @@ import platform
 import sys
 import threading as _threading
 from typing import Any, Dict, List, Tuple, Optional
-from agent_engine.config import EngineConfig, _read_status_file
+from agent_engine.config import EngineConfig
 from agent_engine._paths import get_exe_dir
 from agent_engine.security import SecurityError, ToolError, EngineError
 from agent_engine.tools import get_registry
@@ -53,17 +53,12 @@ def _trim_messages_to_context(messages: List[Dict[str, str]], system_prompt: str
 
 
 def _write_status_file(output_dir: str, status_data: Dict[str, Any]) -> None:
-    """Atomically write status.json in the output directory."""
-    status_file = os.path.join(output_dir, "status.json")
-    tmp_file = status_file + ".tmp"
-    try:
-        with open(tmp_file, 'w', encoding='utf-8') as f:
-            json.dump(status_data, f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_file, status_file)
-    except Exception as e:
-        logging.warning(f"Failed to write status file {status_file}: {e}")
+    """Legacy stub — no longer writes status.json.
+
+    All state is now managed by the JobStateRepository in memory.
+    File writes remain as a no-op stub for backward compatibility.
+    """
+    pass
 
 
 
@@ -204,7 +199,7 @@ class LLMClient:
         # Sentinel: -1 means "haven't started counting yet".
         # This prevents the very first chunk (which can easily be >2000 chars
         # in a single stream frame) from triggering the runaway guard.
-        _chars_since_marker = -1
+        _chars_since_marker = -1  # -1 = haven't started counting yet
         try:
             # Use http.client directly so we can set a socket timeout that
             # lets us check the stop event between network reads.
@@ -299,7 +294,7 @@ class LLMClient:
                                 # emitting [TOOL_START], truncate so the engine retries
                                 # on the next iteration (the format reminder will be
                                 # re-sent).  Once [TOOL_START] is seen, stop counting
-                                # — the model is producing a valid tool call now.
+                                # — the block will be caught by the [TOOL_END] early-cutoff above.
                                 if _RUNAWAY_CHAR_THRESHOLD > 0:
                                     if '[TOOL_START]' in c:
                                         # Tool call has started — stop the runaway
@@ -308,23 +303,24 @@ class LLMClient:
                                         _chars_since_marker = 0
                                     elif _chars_since_marker == -1:
                                         # First chunk without [TOOL_START] — begin
-                                        # counting.  We use -1 as a sentinel so the
-                                        # very first chunk can't trigger the threshold
-                                        # on its own (streaming frames can exceed 2000
-                                        # chars).
-                                        _chars_since_marker = len(c)
+                                        # counting.  Zero-length chunks are
+                                        # ignored so they never trigger the
+                                        # threshold.
+                                        if len(c) > 0:
+                                            _chars_since_marker = len(c)
                                     elif _chars_since_marker == 0:
                                         # First chunk after seeing [TOOL_START] —
                                         # start counting toward the threshold again.
-                                        _chars_since_marker += len(c)
-                                        if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
-                                            logging.warning(
-                                                f"Runaway response truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
-                                                f"with no tool call start (step {step}). "
-                                                f"Response length: {len(content)} chars."
-                                            )
-                                            content = content[:_RUNAWAY_CHAR_THRESHOLD]
-                                            break
+                                        if len(c) > 0:
+                                            _chars_since_marker += len(c)
+                                            if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
+                                                logging.warning(
+                                                    f"Runaway response truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
+                                                    f"with no tool call start (step {step}). "
+                                                    f"Response length: {len(content)} chars."
+                                                )
+                                                content = content[:_RUNAWAY_CHAR_THRESHOLD]
+                                                break
                                     else:
                                         # Already counting toward threshold.
                                         _chars_since_marker += len(c)
@@ -346,17 +342,19 @@ class LLMClient:
                                     if '[TOOL_START]' in r:
                                         _chars_since_marker = 0
                                     elif _chars_since_marker == -1:
-                                        _chars_since_marker = len(r)
+                                        if len(r) > 0:
+                                            _chars_since_marker = len(r)
                                     elif _chars_since_marker == 0:
-                                        _chars_since_marker += len(r)
-                                        if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
-                                            logging.warning(
-                                                f"Runaway reasoning truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
-                                                f"with no tool call start (step {step}). "
-                                                f"Response length: {len(content)} chars."
-                                            )
-                                            content = content[:_RUNAWAY_CHAR_THRESHOLD]
-                                            break
+                                        if len(r) > 0:
+                                            _chars_since_marker += len(r)
+                                            if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
+                                                logging.warning(
+                                                    f"Runaway reasoning truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
+                                                    f"with no tool call start (step {step}). "
+                                                    f"Response length: {len(content)} chars."
+                                                )
+                                                content = content[:_RUNAWAY_CHAR_THRESHOLD]
+                                                break
                                     else:
                                         _chars_since_marker += len(r)
                                         if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
@@ -1272,7 +1270,7 @@ class AgentEngine:
 
         self._pending_tools_message_injected = True
 
-        # Update status.json and the in-memory repo so the UI polling picks
+        # Update the in-memory repo so the UI polling picks
         # up the pending state.  This is critical for resumed engine instances
         # (e.g. after app restart) where the repo may not have an entry yet.
         self._update_status("pending_approval")
@@ -1357,27 +1355,17 @@ class AgentEngine:
             pass
 
     def _update_status(self, status: str, **extra) -> None:
-        """Update in-memory state AND write to file for logging/observability.
+        """Update in-memory repo state.
 
         The in-memory repo is the authoritative source of truth during a run.
-        File writes are kept for backward compat (e.g., UI polling before
-        the repo is wired up) and for post-mortem inspection.
+        File-based status.json writes have been removed — the repo is the
+        single source for both real-time and historical state.
         """
-        # In-memory repo (authoritative)
         self._job_state_repo.set_status(
             self.job_id, status,
             step=self.step_count,
             **extra,
         )
-
-        # File write (logging only)
-        existing = _read_status_file(self.output_dir)
-        status_data = dict(existing)  # Start with existing fields
-        status_data["status"] = status  # Apply new status (prevents overwriting)
-        status_data["step"] = self.step_count
-        status_data["timestamp"] = time.time()
-        status_data.update(extra)  # Add any extra fields (error, summary, etc.)
-        _write_status_file(self.output_dir, status_data)
 
     def run(self) -> Dict[str, Any]:
         """Execute the agentic revision loop."""
@@ -1829,7 +1817,7 @@ class AgentEngine:
                                 })
                             except Exception:
                                 pass
-                        # The question is already in status.json (written by the tool).
+                        # The question is stored in the in-memory repo (written by the tool).
                         # Update status to pending_user_input with the question.
                         if self._step_callback:
                             try:

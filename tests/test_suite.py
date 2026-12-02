@@ -1646,13 +1646,14 @@ class TestRequestUserInputPause(unittest.TestCase):
             self.assertEqual(result["status"], "pending_user_input")
             self.assertIn("question", result)
             self.assertIn("What is your name?", result["question"])
-            # Verify status.json contains the pending user input
-            status_file = os.path.join(tmpdir, "status.json")
-            self.assertTrue(os.path.exists(status_file))
-            with open(status_file) as f:
-                status = json.load(f)
-            self.assertIn("pending_user_input", status)
-            self.assertEqual(status["pending_user_input"]["question"], "What is your name?")
+            # Verify the repo contains the pending user input
+            from agent_engine import get_job_state_repo
+            repo = get_job_state_repo()
+            repo_state = repo.get(engine.job_id)
+            self.assertIsNotNone(repo_state)
+            pui = repo_state.get("pending_user_input") if repo_state else None
+            self.assertIsNotNone(pui)
+            self.assertEqual(pui["question"], "What is your name?")
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 

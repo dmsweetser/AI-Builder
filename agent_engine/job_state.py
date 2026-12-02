@@ -1,8 +1,8 @@
 """Thread-safe in-memory repository for job run state.
 
-Replaces file-based state (status.json, step NNN.json, steps.jsonl) with
-an in-memory dict protected by a threading lock.  State survives only for
-the lifetime of the process — it is NOT persisted across restarts.
+This is the single source of truth for job state — it replaces all
+file-based state (status.json, step NNN.json, steps.jsonl).  State
+survives only for the lifetime of the process.
 
 Logging-only file writes (_persist_step) remain in the engine for
 observability but are no longer the source of truth.
@@ -252,8 +252,8 @@ class JobStateRepository:
     def consume_pending_user_input(self, job_id: str) -> Optional[str]:
         """Return the answer if present, then clear it.
 
-        The answer is stored by tools in status.json — this method
-        provides an in-memory equivalent for the repository path.
+        The answer is stored in the JobStateRepository — this method
+        provides the in-memory equivalent for the repo path.
         """
         with self._lock:
             state = self._jobs.get(job_id)

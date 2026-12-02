@@ -1,8 +1,8 @@
 """Tests for project state isolation, status accuracy, and bash tools.
 
 Validates:
-1. Job status reflects real-time status.json state (not stale job_history)
-2. VIEW LIVE correctly detects pending_approval and pending_user_input from status.json
+1. Job status reflects real-time in-memory repo state (not stale job_history)
+2. VIEW LIVE correctly detects pending_approval and pending_user_input from the repo
 3. Bash tool creation, listing, and deletion work correctly
 4. Bash tools are properly integrated into the tool registry
 5. Per-project state isolation (multiple projects don't interfere)
@@ -213,7 +213,7 @@ class TestBashToolInRegistry(unittest.TestCase):
 
 
 class TestJobStatusAccuracy(unittest.TestCase):
-    """Tests that job status reflects real-time status.json state."""
+    """Tests that job status reflects real-time repo state."""
 
     def setUp(self):
         # Import the app module to test the history endpoint
@@ -223,12 +223,12 @@ class TestJobStatusAccuracy(unittest.TestCase):
         self.client = self.app.test_client()
 
     def test_history_endpoint_includes_realtime_status(self):
-        """The /api/history endpoint checks status.json for real-time status."""
+        """The /api/history endpoint checks the repo for real-time status."""
         # This test validates the logic without needing a full engine run
         # We check that the code path exists and would work
         import inspect
         source = inspect.getsource(self.app.view_functions['api_get_history'])
-        self.assertIn('status.json', source)
+        self.assertIn('get_job_state_repo', source)
         self.assertIn('pending_approval', source)
         self.assertIn('pending_user_input', source)
 
@@ -251,7 +251,7 @@ class TestPerProjectStateIsolation(unittest.TestCase):
         self.assertIn('initUI', js_content)
 
     def test_view_live_checks_status_json(self):
-        """VIEW LIVE checks status.json for pending states."""
+        """VIEW LIVE checks repo for pending states."""
         js_path = os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
             "static", "site.js"
@@ -386,17 +386,17 @@ class TestBashToolEndpoints(unittest.TestCase):
         self.assertEqual(resp.status_code, 404)
 
 
-class TestStatusJsonInHistory(unittest.TestCase):
-    """Tests that history endpoint checks status.json."""
+class TestRepoInHistory(unittest.TestCase):
+    """Tests that history endpoint uses the repo."""
 
     def setUp(self):
         _reset_registry()
-        from app import app, PROJECTS_DIR, job_history, save_job_history
+        from app import app, PROJECTS_DIR, job_history, save_job_history, get_job_state_repo
         self.app = app
         self.app.config['TESTING'] = True
         self.client = self.app.test_client()
         self.tmpdir = tempfile.mkdtemp()
-        self.project_id = "test-status-project"
+        self.project_id = "test-repo-project"
         self.project_dir = os.path.join(PROJECTS_DIR, self.project_id)
         os.makedirs(self.project_dir, exist_ok=True)
         self.output_dir = os.path.join(self.project_dir, "output")
@@ -406,16 +406,16 @@ class TestStatusJsonInHistory(unittest.TestCase):
         with open(os.path.join(self.project_dir, "project.json"), 'w') as f:
             json.dump({
                 "id": self.project_id,
-                "name": "Test Status Project",
+                "name": "Test Repo Project",
                 "rootDirectory": self.project_dir,
                 "output_dir": self.output_dir,
                 "disabled_tools": [],
             }, f)
         # Add a job to history
         job_history.append({
-            "job_id": "test-job-123",
+            "job_id": "test-job-456",
             "project_id": self.project_id,
-            "project_name": "Test Status Project",
+            "project_name": "Test Repo Project",
             "status": "running",  # Stale status
             "timestamp": "2024-01-01T00:00:00",
             "output_dir": self.output_dir,
@@ -427,35 +427,38 @@ class TestStatusJsonInHistory(unittest.TestCase):
         from app import job_history, save_job_history
         job_history[:] = [j for j in job_history if j.get("project_id") != self.project_id]
         save_job_history()
+        # Clean up repo
+        import agent_engine as ae
+        ae._job_state_repo = None
         shutil.rmtree(self.project_dir, ignore_errors=True)
         _reset_registry()
 
-    def test_history_overrides_stale_status_with_status_json(self):
-        """History endpoint overrides stale job_history status with status.json."""
-        # Write status.json showing pending_approval
-        status_file = os.path.join(self.output_dir, "status.json")
-        with open(status_file, 'w') as f:
-            json.dump({"status": "pending_approval"}, f)
+    def test_history_overrides_stale_status_with_repo(self):
+        """History endpoint overrides stale job_history status with repo."""
+        from agent_engine import get_job_state_repo
+        repo = get_job_state_repo()
+        repo.create(job_id="test-job-456", project_id=self.project_id, output_dir=self.output_dir)
+        repo.set_status("test-job-456", "pending_approval")
 
         resp = self.client.get('/api/history')
         self.assertEqual(resp.status_code, 200)
         history = resp.get_json()
         # Find our job
-        job = next((j for j in history if j["job_id"] == "test-job-123"), None)
+        job = next((j for j in history if j["job_id"] == "test-job-456"), None)
         self.assertIsNotNone(job)
-        # Status should be updated to pending_approval from status.json
+        # Status should be updated to pending_approval from repo
         self.assertEqual(job["status"], "pending_approval")
 
     def test_history_preserves_terminal_status(self):
-        """History endpoint correctly shows terminal status from status.json."""
-        # Write status.json showing completed
-        status_file = os.path.join(self.output_dir, "status.json")
-        with open(status_file, 'w') as f:
-            json.dump({"status": "completed"}, f)
+        """History endpoint correctly shows terminal status from repo."""
+        from agent_engine import get_job_state_repo
+        repo = get_job_state_repo()
+        repo.create(job_id="test-job-456", project_id=self.project_id, output_dir=self.output_dir)
+        repo.set_status("test-job-456", "completed")
 
         resp = self.client.get('/api/history')
         history = resp.get_json()
-        job = next((j for j in history if j["job_id"] == "test-job-123"), None)
+        job = next((j for j in history if j["job_id"] == "test-job-456"), None)
         self.assertIsNotNone(job)
         self.assertEqual(job["status"], "completed")
 

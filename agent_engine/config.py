@@ -37,30 +37,6 @@ def _settings_get(key: str, default=None):
     return default
 
 
-def _read_status_file(output_dir: str) -> dict:
-    """Read status.json from disk. Returns empty dict on failure."""
-    status_file = os.path.join(output_dir, "status.json")
-    try:
-        with open(status_file, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
-
-def _write_status_file(output_dir: str, data: dict) -> None:
-    """Atomically write status.json in the output directory."""
-    status_file = os.path.join(output_dir, "status.json")
-    tmp_file = status_file + ".tmp"
-    try:
-        with open(tmp_file, 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_file, status_file)
-    except Exception as e:
-        logging.warning(f"Failed to write status file {status_file}: {e}")
-
-
 class EngineConfig:
     """Runtime configuration for the agentic engine."""
 
@@ -154,54 +130,24 @@ class EngineConfig:
 
     @staticmethod
     def get_live_instruction(job_id: str, base_dir: Optional[str] = None) -> Optional[str]:
-        """Read a pending live instruction from status.json.
+        """Read a pending live instruction from the JobStateRepository.
 
-        The instruction is consumed (removed from status.json) after reading,
+        The instruction is consumed (removed from the repo) after reading,
         making this idempotent.
         """
-        if base_dir:
-            status = _read_status_file(base_dir)
-        else:
-            status = {}
-
-        pending = status.get("pending_live_instruction")
-        if pending:
-            # Consume it
-            if base_dir:
-                try:
-                    status.pop("pending_live_instruction")
-                    _write_status_file(base_dir, status)
-                except Exception:
-                    pass
-            return pending
-        return None
+        from agent_engine import get_job_state_repo
+        repo = get_job_state_repo()
+        inst = repo.consume_pending_live_instruction(job_id)
+        return inst
 
     @staticmethod
     def get_resume_input(job_id: str, base_dir: Optional[str] = None) -> Optional[str]:
-        """Read a pending resume input from status.json.
+        """Read a pending resume input from the JobStateRepository.
 
-        The answer is consumed (removed from status.json) after reading,
+        The answer is consumed (removed from the repo) after reading,
         making this idempotent.
         """
-        if base_dir:
-            status = _read_status_file(base_dir)
-        else:
-            status = {}
-
-        pending = status.get("pending_user_input")
-        answer = None
-        if pending and isinstance(pending, dict):
-            answer = pending.get("answer")
-
-        if answer:
-            # Consume it
-            if base_dir:
-                try:
-                    status["pending_user_input"] = {
-                        "question": pending.get("question", ""),
-                    }
-                    _write_status_file(base_dir, status)
-                except Exception:
-                    pass
-            return answer
-        return None
+        from agent_engine import get_job_state_repo
+        repo = get_job_state_repo()
+        answer = repo.consume_pending_user_input(job_id)
+        return answer
