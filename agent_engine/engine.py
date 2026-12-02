@@ -52,27 +52,6 @@ def _trim_messages_to_context(messages: List[Dict[str, str]], system_prompt: str
     return trimmed
 
 
-def _write_step_file(output_dir: str, step_num: int, step_data: Dict[str, Any]) -> None:
-    """Atomically write a step record to steps/NNN.json.
-
-    Creates the steps/ subdirectory if needed. Uses a temp file + atomic
-    rename so readers never see a half-written file.
-    """
-    steps_dir = os.path.join(output_dir, "steps")
-    os.makedirs(steps_dir, exist_ok=True)
-    # Zero-padded step number for natural sort order
-    step_file = os.path.join(steps_dir, f"{step_num:04d}.json")
-    tmp_file = step_file + ".tmp"
-    try:
-        with open(tmp_file, 'w', encoding='utf-8') as f:
-            json.dump(step_data, f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_file, step_file)
-    except Exception as e:
-        logging.warning(f"Failed to write step file {step_file}: {e}")
-
-
 def _write_status_file(output_dir: str, status_data: Dict[str, Any]) -> None:
     """Atomically write status.json in the output directory."""
     status_file = os.path.join(output_dir, "status.json")
@@ -86,16 +65,6 @@ def _write_status_file(output_dir: str, status_data: Dict[str, Any]) -> None:
     except Exception as e:
         logging.warning(f"Failed to write status file {status_file}: {e}")
 
-
-def _init_status_file(output_dir: str) -> None:
-    """Create an initial status.json for a new run."""
-    status_file = os.path.join(output_dir, "status.json")
-    if not os.path.exists(status_file):
-        _write_status_file(output_dir, {
-            "status": "running",
-            "step": 0,
-            "timestamp": time.time(),
-        })
 
 
 # ---------------------------------------------------------------------------
@@ -362,6 +331,37 @@ class LLMClient:
                                         if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
                                             logging.warning(
                                                 f"Runaway response truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
+                                                f"with no tool call start (step {step}). "
+                                                f"Response length: {len(content)} chars."
+                                            )
+                                            content = content[:_RUNAWAY_CHAR_THRESHOLD]
+                                            break
+                            # Runaway guard on reasoning_content (thinking/chains-of-thought).
+                            # Models with native thinking (e.g. Qwen) stream reasoning first,
+                            # then content. The guard above only watches 'content', so
+                            # reasoning blocks can silently exceed the threshold.
+                            r = delta.get('reasoning_content')
+                            if r:
+                                if _RUNAWAY_CHAR_THRESHOLD > 0:
+                                    if '[TOOL_START]' in r:
+                                        _chars_since_marker = 0
+                                    elif _chars_since_marker == -1:
+                                        _chars_since_marker = len(r)
+                                    elif _chars_since_marker == 0:
+                                        _chars_since_marker += len(r)
+                                        if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
+                                            logging.warning(
+                                                f"Runaway reasoning truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
+                                                f"with no tool call start (step {step}). "
+                                                f"Response length: {len(content)} chars."
+                                            )
+                                            content = content[:_RUNAWAY_CHAR_THRESHOLD]
+                                            break
+                                    else:
+                                        _chars_since_marker += len(r)
+                                        if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
+                                            logging.warning(
+                                                f"Runaway reasoning truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
                                                 f"with no tool call start (step {step}). "
                                                 f"Response length: {len(content)} chars."
                                             )
@@ -1029,7 +1029,8 @@ class AgentEngine:
 
     def __init__(self, project_config: Dict[str, Any], output_dir: Optional[str] = None,
                  step_callback=None, stop_event: Optional[_threading.Event] = None,
-                 terminated: Optional[_threading.Event] = None):
+                 terminated: Optional[_threading.Event] = None,
+                 job_state_repo=None):
         self.project_config = project_config
         self.root_dir = project_config.get("rootDirectory", EngineConfig.get_root_directory())
         self.instructions = project_config.get("instructions", "")
@@ -1060,9 +1061,6 @@ class AgentEngine:
         self.step_log_file = os.path.join(self.output_dir, "steps.jsonl")
 
         os.makedirs(self.output_dir, exist_ok=True)
-
-        # --- Initialize persistent step files ---
-        _init_status_file(self.output_dir)
 
         # Set up logging — use a named temporary file so the log handle never
         # collides with archive / move operations on log.txt.  The engine still
@@ -1137,6 +1135,22 @@ class AgentEngine:
 
         # Allow user to continue after max_steps
         self._continue_requested = False
+
+        # --- In-memory job state repository ---
+        # The repo is the authoritative source of truth for job status.
+        # File-based writes remain in _update_status and _persist_step for
+        # logging/observability but are no longer read back during a run.
+        if job_state_repo is not None:
+            self._job_state_repo = job_state_repo
+        else:
+            from agent_engine import get_job_state_repo
+            self._job_state_repo = get_job_state_repo()
+        # Ensure the repo has an entry for this job
+        self._job_state_repo.create(
+            job_id=self.job_id,
+            project_id=project_config.get("id", ""),
+            output_dir=self.output_dir,
+        )
 
     def reload_approved_tools(self):
         """Reload project-local tools and rebuild system prompt.
@@ -1258,10 +1272,9 @@ class AgentEngine:
 
         self._pending_tools_message_injected = True
 
-        # Update status.json so the UI polling picks up the pending state.
-        # This is critical for resumed engine instances (e.g. after app restart)
-        # where _init_status_file() has already written {"status": "running"}
-        # and the status must be corrected before the LLM loop continues.
+        # Update status.json and the in-memory repo so the UI polling picks
+        # up the pending state.  This is critical for resumed engine instances
+        # (e.g. after app restart) where the repo may not have an entry yet.
         self._update_status("pending_approval")
 
         # Emit a pending_approval event for each pending tool so the UI shows
@@ -1330,10 +1343,13 @@ class AgentEngine:
         return result_holder[0]
 
     def _persist_step(self, step_num: int, step_data: Dict[str, Any]) -> None:
-        """Write a step record to disk (file-based persistence) AND emit via callback."""
-        # Write to persistent file
-        _write_step_file(self.output_dir, step_num, step_data)
-        # Also update the legacy steps.jsonl for backward compat
+        """Write a step record to steps.jsonl for logging/observability only.
+
+        The authoritative step history is in-memory (self.step_history) and
+        in the JobStateRepository.  The individual step NNN.json files have
+        been removed — only the JSONL log is kept for backward compat.
+        """
+        # Write to the legacy steps.jsonl for backward compat
         try:
             with open(self.step_log_file, 'a', encoding='utf-8') as f:
                 f.write(json.dumps(step_data, ensure_ascii=False) + '\n')
@@ -1341,7 +1357,20 @@ class AgentEngine:
             pass
 
     def _update_status(self, status: str, **extra) -> None:
-        """Update status.json with the current status, preserving existing fields."""
+        """Update in-memory state AND write to file for logging/observability.
+
+        The in-memory repo is the authoritative source of truth during a run.
+        File writes are kept for backward compat (e.g., UI polling before
+        the repo is wired up) and for post-mortem inspection.
+        """
+        # In-memory repo (authoritative)
+        self._job_state_repo.set_status(
+            self.job_id, status,
+            step=self.step_count,
+            **extra,
+        )
+
+        # File write (logging only)
         existing = _read_status_file(self.output_dir)
         status_data = dict(existing)  # Start with existing fields
         status_data["status"] = status  # Apply new status (prevents overwriting)

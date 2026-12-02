@@ -18,6 +18,7 @@ from datetime import datetime
 from flask import Flask, Response, request, jsonify, render_template, send_from_directory
 import html
 from agent_engine import run as agent_run
+from agent_engine import get_job_state_repo
 
 # --- Resolve app directory (works for both dev and PyInstaller one-file builds) ---
 def _get_app_dir():
@@ -64,7 +65,6 @@ app = Flask(__name__,
 # aib_instance/ always lives next to the executable (or next to app.py in dev),
 # NOT inside the PyInstaller temp extraction directory.
 _AIB_INSTANCE = os.path.join(get_exe_dir(), "aib_instance")
-STATUS_FILE = os.path.join(_AIB_INSTANCE, "run_status.json")
 HISTORY_FILE = os.path.join(_AIB_INSTANCE, "job_history.json")
 PROJECTS_DIR = os.path.join(_AIB_INSTANCE)  # Project dirs live directly under aib_instance/<pid>/
 os.makedirs(PROJECTS_DIR, exist_ok=True)
@@ -201,7 +201,6 @@ def init_directories():
     """Create all persistent data directories."""
     # Ensure the parent aib_instance directory exists first
     os.makedirs(_AIB_INSTANCE, exist_ok=True)
-    os.makedirs(os.path.dirname(STATUS_FILE), exist_ok=True)
     os.makedirs(os.path.dirname(HISTORY_FILE), exist_ok=True)
     os.makedirs(os.path.dirname(PROJECTS_DIR), exist_ok=True)
     os.makedirs(CHATS_DIR, exist_ok=True)
@@ -988,7 +987,7 @@ def api_get_history():
             if qj["job_id"] not in history_ids:
                 current_job_history.insert(0, qj)
 
-        # Enrich with project run info AND real-time status from status.json
+        # Enrich with project run info AND real-time status from the repo
         for h in current_job_history:
             pid = h.get("project_id")
             if pid and pid in project_map:
@@ -998,27 +997,37 @@ def api_get_history():
                         h["output_dir"] = p.get("output_dir", "")
                         break
 
-        # Check status.json for each job to get real-time status
-        # This fixes the stale status problem — status.json is the authoritative source
+        # Check the in-memory repo for real-time status (authoritative for running jobs)
+        # Fall back to status.json for historical jobs whose engine is no longer alive
+        repo = get_job_state_repo()
         for h in current_job_history:
-            output_dir = h.get("output_dir", "")
-            if not output_dir:
-                continue
-            status_file = os.path.join(output_dir, "status.json")
-            if os.path.exists(status_file):
-                try:
-                    with open(status_file, 'r', encoding='utf-8') as f:
-                        status_data = json.load(f)
-                    current_status = status_data.get("status", "running")
-                    # Only override if the current status is more informative
-                    # (e.g., pending_approval, pending_user_input, or a terminal state)
-                    job_status = h.get("status", "")
-                    if current_status in ("pending_approval", "pending_user_input"):
-                        h["status"] = current_status
-                    elif current_status in ("completed", "error", "stopped", "max_steps_reached") and job_status not in ("pending_approval", "pending_user_input"):
-                        h["status"] = current_status
-                except Exception:
-                    pass
+            job_id = h.get("job_id", "")
+            repo_state = repo.get(job_id)
+            if repo_state:
+                current_status = repo_state.get("status", "running")
+                job_status = h.get("status", "")
+                if current_status in ("pending_approval", "pending_user_input"):
+                    h["status"] = current_status
+                elif current_status in ("completed", "error", "stopped", "max_steps_reached") and job_status not in ("pending_approval", "pending_user_input"):
+                    h["status"] = current_status
+            else:
+                # Fallback: check status.json for historical jobs
+                output_dir = h.get("output_dir", "")
+                if not output_dir:
+                    continue
+                status_file = os.path.join(output_dir, "status.json")
+                if os.path.exists(status_file):
+                    try:
+                        with open(status_file, 'r', encoding='utf-8') as f:
+                            status_data = json.load(f)
+                        current_status = status_data.get("status", "running")
+                        job_status = h.get("status", "")
+                        if current_status in ("pending_approval", "pending_user_input"):
+                            h["status"] = current_status
+                        elif current_status in ("completed", "error", "stopped", "max_steps_reached") and job_status not in ("pending_approval", "pending_user_input"):
+                            h["status"] = current_status
+                    except Exception:
+                        pass
 
         # Strip step_history from the response — it can be stale or from a
         # different job.  The frontend fetches steps via the
@@ -1467,14 +1476,8 @@ def _run_engine_in_background(project_config, output_dir, step_callback=None, st
         if proj_lock:
             proj_lock.release()
 
-    # Persist conversation history
-    messages_file = os.path.join(output_dir, "conversation_history.json")
-    try:
-        with open(messages_file, 'w', encoding='utf-8') as f:
-            json.dump(engine.messages, f, indent=2, ensure_ascii=False)
-    except Exception as e:
-        logging.warning(f"Failed to save conversation history: {e}")
-
+    # Return result — conversation history is no longer persisted to disk.
+    # Step history is available via the JobStateRepository and steps.jsonl.
     return {"result": result, "engine": engine}
 
 
@@ -1610,24 +1613,29 @@ def api_agent_inject():
     if not output_dir:
         return jsonify({"error": "Job not found"}), 404
 
-    # Path to status.json for this job
+    # Path to status.json for this job (fallback for historical jobs)
     status_file = os.path.join(output_dir, "status.json")
 
-    # Check job state — always read status.json as the authoritative source
-    # so we don't get confused when job_history and status.json disagree
+    # Check job state — use the in-memory repo first, fall back to status.json
     job_record = next((h for h in job_history if h.get("job_id") == job_id), None)
     is_completed = job_record and job_record.get("status") in ("completed", "stopped", "error", "max_steps_reached")
 
-    # Check status.json for pending_user_input (authoritative source)
+    # Check the repo for pending_user_input (authoritative for running jobs)
+    repo = get_job_state_repo()
+    repo_state = repo.get(job_id)
     status_is_pending_user_input = False
-    try:
-        with open(status_file, 'r', encoding='utf-8') as f:
-            _status = json.load(f)
-        _pending = _status.get("pending_user_input")
-        if _pending and isinstance(_pending, dict) and "question" in _pending:
-            status_is_pending_user_input = True
-    except Exception:
-        pass
+    if repo_state and repo_state.get("pending_user_input"):
+        status_is_pending_user_input = True
+    else:
+        # Fallback: check status.json for historical jobs
+        try:
+            with open(status_file, 'r', encoding='utf-8') as f:
+                _status = json.load(f)
+            _pending = _status.get("pending_user_input")
+            if _pending and isinstance(_pending, dict) and "question" in _pending:
+                status_is_pending_user_input = True
+        except Exception:
+            pass
 
     is_pending_user_input = job_record and job_record.get("status") == "pending_user_input"
     # Treat as pending_user_input if EITHER source says so
@@ -1759,14 +1767,6 @@ def api_agent_inject():
                         result = engine.run()
                     finally:
                         engine.close()
-
-                    # Persist conversation history
-                    messages_file = os.path.join(output_dir, "conversation_history.json")
-                    try:
-                        with open(messages_file, 'w', encoding='utf-8') as f:
-                            json.dump(engine.messages, f, indent=2, ensure_ascii=False)
-                    except Exception:
-                        pass
 
                     # Update the job history entry with the new run's step history
                     if result.get("step_history"):
@@ -1903,14 +1903,6 @@ def api_agent_inject():
                         result = engine.run()
                     finally:
                         engine.close()
-
-                    # Persist conversation history
-                    messages_file = os.path.join(output_dir, "conversation_history.json")
-                    try:
-                        with open(messages_file, 'w', encoding='utf-8') as f:
-                            json.dump(engine.messages, f, indent=2, ensure_ascii=False)
-                    except Exception:
-                        pass
 
                     # Update the job history entry
                     if result.get("step_history"):
@@ -2079,14 +2071,6 @@ def api_agent_inject():
                     result = engine.run()
                 finally:
                     engine.close()
-
-                # Persist conversation history
-                messages_file = os.path.join(output_dir, "conversation_history.json")
-                try:
-                    with open(messages_file, 'w', encoding='utf-8') as f:
-                        json.dump(engine.messages, f, indent=2, ensure_ascii=False)
-                except Exception:
-                    pass
 
                 # Update the job history entry with the new run's step history
                 if result.get("step_history"):
@@ -2278,10 +2262,9 @@ def api_agent_resume():
                         })
 
                 # Inject the user's answer directly into the conversation.
-                # The AgentEngine.__init__ call above calls _init_status_file()
-                # which overwrites status.json, erasing the pending_user_input
-                # data.  Bypass the file mechanism by injecting the answer
-                # directly so the new engine instance sees it immediately.
+                # The engine's repo now holds pending_user_input, so we also
+                # set it there to ensure the new engine instance sees it
+                # immediately.
                 reconstructed_messages.append({
                     "role": "user",
                     "content": (
@@ -2300,14 +2283,6 @@ def api_agent_resume():
                     result = engine.run()
                 finally:
                     engine.close()
-
-                # Persist conversation history
-                messages_file = os.path.join(output_dir, "conversation_history.json")
-                try:
-                    with open(messages_file, 'w', encoding='utf-8') as f:
-                        json.dump(engine.messages, f, indent=2, ensure_ascii=False)
-                except Exception:
-                    pass
 
                 # Update the job history entry
                 if result.get("step_history"):
@@ -2514,24 +2489,7 @@ def api_job_steps(job_id):
     if not output_dir:
         output_dir = os.path.join(_AIB_INSTANCE, job_id, "output")
 
-    steps_dir = os.path.join(output_dir, "steps")
-    if os.path.isdir(steps_dir):
-        steps = []
-        for fname in sorted(os.listdir(steps_dir)):
-            if fname.endswith(".json"):
-                fpath = os.path.join(steps_dir, fname)
-                try:
-                    with open(fpath, 'r', encoding='utf-8') as f:
-                        step_data = json.load(f)
-                    # Add timestamp if missing (backward compat with old steps)
-                    if "timestamp" not in step_data:
-                        step_data["timestamp"] = time.time()
-                    steps.append(step_data)
-                except Exception:
-                    pass
-        return jsonify({"job_id": job_id, "steps": steps, "count": len(steps)})
-
-    # Fallback: try steps.jsonl
+    # Read from steps.jsonl (the engine writes step records here for logging)
     step_log = os.path.join(output_dir, "steps.jsonl")
     if os.path.exists(step_log):
         steps = []
@@ -2581,16 +2539,22 @@ def api_job_last_step(job_id):
     if not output_dir:
         output_dir = os.path.join(_AIB_INSTANCE, job_id, "output")
 
-    steps_dir = os.path.join(output_dir, "steps")
-    if os.path.isdir(steps_dir):
-        files = sorted(f for f in os.listdir(steps_dir) if f.endswith(".json"))
-        if files:
-            fpath = os.path.join(steps_dir, files[-1])
-            try:
-                with open(fpath, 'r', encoding='utf-8') as f:
-                    return jsonify({"job_id": job_id, "step": json.load(f)})
-            except Exception:
-                pass
+    # Read from steps.jsonl — get the last entry
+    step_log = os.path.join(output_dir, "steps.jsonl")
+    if os.path.exists(step_log):
+        last_step = None
+        with open(step_log, 'r', encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        last_step = json.loads(line)
+                    except json.JSONDecodeError:
+                        pass
+        if last_step:
+            if "timestamp" not in last_step:
+                last_step["timestamp"] = time.time()
+            return jsonify({"job_id": job_id, "step": last_step})
 
     return jsonify({"job_id": job_id, "step": None})
 
