@@ -205,17 +205,14 @@
 
     <script>
         let _viewProjectId = null;
-        let _viewJobId = null;
         let _viewOutputDir = null;
         let _viewPollInterval = null;
         let _viewPrevStepCount = 0;
 
-        // Parse URL params
+        // Parse URL: /view/<project_id>
         (function () {
             const pathParts = window.location.pathname.split('/');
             _viewProjectId = pathParts[pathParts.length - 1];
-            const params = new URLSearchParams(window.location.search);
-            _viewJobId = params.get('job') || null;
             document.getElementById('view-title').textContent = 'Loading project ' + _viewProjectId.substring(0, 8) + '...';
         })();
 
@@ -231,94 +228,45 @@
             return _viewProjectId.substring(0, 8);
         }
 
-        // Fetch project info to get latest job if none specified
-        async function resolveJobId() {
-            if (_viewJobId) return _viewJobId;
-            // Try project's last_job_id first — it's fast and reliable
+        // Fetch project steps
+        async function fetchProjectSteps() {
             try {
-                const projResp = await fetch('/api/projects/' + _viewProjectId);
-                if (projResp.ok) {
-                    const project = await projResp.json();
-                    const lj = project.last_job_id;
-                    if (lj) return lj;
-                }
-            } catch (e) { }
-            // Fallback: check job history for the most recent job for this project
-            try {
-                const histResp = await fetch('/api/history');
-                if (histResp.ok) {
-                    const history = await histResp.json();
-                    const projectHistory = history.filter(function (h) {
-                        return h.project_id === _viewProjectId;
-                    });
-                    if (projectHistory.length > 0) {
-                        return projectHistory[0].job_id;
-                    }
-                }
-            } catch (e) { }
-            return null;
-        }
-
-        // Fetch job steps
-        async function fetchJobSteps() {
-            try {
-                const resp = await fetch('/api/job/' + _viewJobId + '/steps');
+                const resp = await fetch('/api/projects/' + _viewProjectId + '/steps');
                 if (resp.ok) return await resp.json();
             } catch (e) { }
             return { steps: [], count: 0 };
         }
 
-        // Fetch job status via separate endpoint
-        async function fetchJobStatus() {
+        // Fetch project status
+        async function fetchProjectStatus() {
             try {
-                // Use the fast /api/job/<job_id>/status endpoint instead of /api/view/<project_id>/status/<job_id>
-                const resp = await fetch('/api/job/' + _viewJobId + '/status');
+                const resp = await fetch('/api/projects/' + _viewProjectId + '/status');
                 if (resp.ok) return await resp.json();
             } catch (e) { }
             return null;
-        }
-
-        // Resolve output directory for a job
-        async function resolveOutputDir() {
-            try {
-                const resp = await fetch('/api/projects/' + _viewProjectId);
-                if (resp.ok) {
-                    const project = await resp.json();
-                    return project.output_dir || '';
-                }
-            } catch (e) { }
-            return '';
         }
 
         // Format raw step content for display
         function formatStepContent(content) {
             if (!content) return '';
             var formatted = content;
-            // Preserve code blocks
             var codeBlocks = [];
             formatted = formatted.replace(/```([\s\S]*?)```/g, function (match, code) {
                 var uniqueId = 'code-' + Math.random().toString(36).substr(2, 9);
                 codeBlocks.push({ id: uniqueId, content: code.trim() });
                 return '%%CODEBLOCK_' + uniqueId + '%%';
             });
-            // Preserve inline code
             formatted = formatted.replace(/`([^`]+)`/g, '<code>$1</code>');
-            // Preserve headers
             formatted = formatted.replace(/^### (.+)$/gm, '<strong style="font-size:11px;">$1</strong>');
             formatted = formatted.replace(/^## (.+)$/gm, '<strong style="font-size:12px;">$1</strong>');
             formatted = formatted.replace(/^# (.+)$/gm, '<strong style="font-size:13px;">$1</strong>');
-            // Preserve bold/italic
             formatted = formatted.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
             formatted = formatted.replace(/\*(.+?)\*/g, '<em>$1</em>');
-            // Preserve lists
             formatted = formatted.replace(/^- (.+)$/gm, '<div style="margin-left:8px;">• $1</div>');
             formatted = formatted.replace(/^[0-9]+\. (.+)$/gm, '<div style="margin-left:8px;">$1</div>');
-            // Preserve horizontal rules
             formatted = formatted.replace(/^---$/gm, '<hr style="border:none;border-top:1px solid var(--mc-border);margin:8px 0;">');
-            // Preserve newlines
             formatted = formatted.replace(/\n\n/g, '<br><br>');
             formatted = formatted.replace(/\n/g, '<br>');
-            // Restore code blocks
             codeBlocks.forEach(function (block) {
                 var escaped = block.content.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
                 formatted = formatted.replace('%%CODEBLOCK_' + block.id + '%%',
@@ -327,7 +275,7 @@
             return formatted;
         }
 
-        // Format a Unix timestamp to a human-readable relative/absolute time
+        // Format a Unix timestamp to a human-readable time
         function formatTime(ts) {
             if (!ts) return '';
             var d = new Date(ts * 1000);
@@ -377,49 +325,19 @@
                 entry.appendChild(resultDiv);
 
                 // Fetch live response from current_response.txt
-                (function fetchLiveResponse(jobId, resultEl) {
-                    fetch('/api/agent/response/' + jobId)
+                (function fetchLiveResponse(pid, resultEl) {
+                    fetch('/api/projects/' + _viewProjectId + '/status')
                         .then(function (r) { return r.json(); })
                         .then(function (data) {
-                            var content = data.content || '';
-                            if (content.trim()) {
-                                // Check if it contains a complete tool call block
-                                var toolStart = content.indexOf('[TOOL_START]');
-                                var toolEnd = content.indexOf('[TOOL_END]');
-                                if (toolStart !== -1 && toolEnd !== -1 && toolEnd > toolStart) {
-                                    // Valid tool call — parse and display it
-                                    var toolBlock = content.substring(toolStart, toolEnd + '[TOOL_END]'.length);
-                                    var beforeTool = content.substring(0, toolStart).trim();
-                                    var parsed = parseToolCall(toolBlock);
-                                    resultEl.innerHTML = '';
-                                    if (beforeTool) {
-                                        var prefix = document.createElement('div');
-                                        prefix.style.cssText = 'color:var(--mc-text-dim);font-size:8px;margin-bottom:4px;font-style:italic;';
-                                        prefix.textContent = beforeTool.substring(0, 300) + (beforeTool.length > 300 ? '...' : '');
-                                        resultEl.appendChild(prefix);
-                                    }
-                                    if (parsed) {
-                                        var toolLabel = document.createElement('div');
-                                        toolLabel.style.cssText = 'color:var(--mc-gold);font-weight:bold;margin-bottom:2px;';
-                                        toolLabel.textContent = '⚙️ ' + (parsed.name || 'unknown') + '(' + (JSON.stringify(parsed.params || {}).substring(0, 120)) + (parsed.params ? (JSON.stringify(parsed.params).length > 120 ? '...' : '') : '') + ')';
-                                        resultEl.appendChild(toolLabel);
-                                        if (parsed.code) {
-                                            var codePre = document.createElement('pre');
-                                            codePre.style.cssText = 'background:var(--mc-bg);padding:6px;border:1px solid var(--mc-border);font-size:8px;max-height:100px;overflow:auto;margin-top:2px;white-space:pre-wrap;';
-                                            codePre.textContent = parsed.code.substring(0, 500) + (parsed.code.length > 500 ? '...' : '');
-                                            resultEl.appendChild(codePre);
-                                        }
-                                    }
-                                } else {
-                                    // Not a valid tool call yet — show raw streaming text
-                                    resultEl.textContent = content;
-                                }
+                            var live = data && data.pending_tools ? 'yes' : '';
+                            if (live) {
+                                resultEl.textContent = 'Waiting for tool approval...';
                             } else {
                                 resultEl.textContent = 'Waiting for response...';
                             }
                         })
                         .catch(function () { resultEl.textContent = 'Response unavailable'; });
-                })(_viewJobId, resultDiv);
+                })(_viewProjectId, resultDiv);
             } else if (step.tool === 'respond_to_user') {
                 entry.classList.add('llm-step');
                 const toolDiv = document.createElement('div');
@@ -538,74 +456,22 @@
             }
         }
 
-        // Parse a tool call block
-        function parseToolCall(block) {
-            try {
-                var lines = block.split('\n');
-                var name = '';
-                var params = {};
-                var code = '';
-                var inParams = false;
-                var inCode = false;
-                var currentKey = '';
-
-                for (var i = 0; i < lines.length; i++) {
-                    var line = lines[i].trim();
-                    if (line === '[TOOL_NAME]') {
-                        inParams = true;
-                        continue;
-                    }
-                    if (line === '[PARAM_NAME]') {
-                        inParams = true;
-                        continue;
-                    }
-                    if (line === '[PARAM_VALUE]') {
-                        inCode = true;
-                        currentKey = '';
-                        continue;
-                    }
-                    if (line === '[TOOL_END]') {
-                        break;
-                    }
-                    if (inParams && !inCode) {
-                        if (!currentKey) {
-                            currentKey = line;
-                        } else {
-                            params[currentKey] = line;
-                            currentKey = '';
-                        }
-                    } else if (inCode) {
-                        if (currentKey) {
-                            code += line + '\n';
-                        }
-                    }
-                }
-                return { name: name, params: params, code: code };
-            } catch (e) {
-                return null;
-            }
-        }
-
         // Poll for updates
         async function pollView() {
             const [stepsData, statusData] = await Promise.all([
-                fetchJobSteps(),
-                fetchJobStatus()
+                fetchProjectSteps(),
+                fetchProjectStatus()
             ]);
 
             const steps = stepsData.steps || [];
             const count = stepsData.count || 0;
 
-            // Update status
-            if (statusData) {
-                updateStatus(statusData.status);
-                _viewOutputDir = statusData.output_dir || _viewOutputDir;
-            }
+            updateStatus(statusData ? statusData.status : null);
+            _viewOutputDir = statusData ? (statusData.output_dir || _viewOutputDir) : _viewOutputDir;
 
             // Render new steps
             if (count > _viewPrevStepCount) {
                 const container = document.getElementById('view-steps');
-                // Clear and re-render if step count shrank (reset)
                 if (count < _viewPrevStepCount) {
                     container.innerHTML = '';
                     _viewPrevStepCount = 0;
@@ -616,10 +482,9 @@
                 _viewPrevStepCount = count;
             }
 
-            // Check if job is complete — stop polling for terminal states
+            // Stop polling for terminal states
             if (statusData && statusData.status && statusData.status !== 'running' && statusData.status !== 'pending_approval' && statusData.status !== 'pending_user_input') {
-                if (statusData.status === 'completed' || statusData.status === 'error' || statusData.status === 'stopped' || statusData.status === 'max_steps_reached') {
-                    // Terminal state — stop polling
+                if (statusData.status === 'completed' || statusData.status === 'error' || statusData.status === 'stopped') {
                     if (_viewPollInterval) {
                         clearInterval(_viewPollInterval);
                         _viewPollInterval = null;
@@ -629,56 +494,41 @@
             }
         }
 
-        // Refresh the view (reload steps and status)
+        // Refresh the view
         function viewRefresh() {
             const btn = document.getElementById('view-refresh-btn');
             btn.textContent = '⟳';
             btn.disabled = true;
 
-            // Clear existing steps
             const container = document.getElementById('view-steps');
             container.innerHTML = '<div class="no-jobs-msg">⟳ Refreshing...</div>';
             _viewPrevStepCount = 0;
 
-            // Re-fetch project and job info
             resolveProjectName().then(function (projectName) {
-                resolveJobId().then(function (resolvedJobId) {
-                    if (!resolvedJobId) {
-                        container.innerHTML = '<div class="no-jobs-msg"><span class="big">📋</span>No job to view.</div>';
-                        document.getElementById('view-status').className = 'status-badge stopped';
-                        document.getElementById('view-status').textContent = 'NO JOB';
-                        document.getElementById('view-title').textContent = 'Project: ' + projectName;
-                        btn.disabled = false;
-                        return;
+                document.getElementById('view-title').textContent = 'Project: ' + projectName;
+
+                Promise.all([fetchProjectSteps(), fetchProjectStatus()]).then(function ([stepsData, statusData]) {
+                    const steps = stepsData.steps || [];
+                    const count = stepsData.count || 0;
+
+                    if (statusData) {
+                        updateStatus(statusData.status);
+                        _viewOutputDir = statusData.output_dir || _viewOutputDir;
                     }
-                    _viewJobId = resolvedJobId;
-                    document.getElementById('view-title').textContent = 'Project: ' + projectName + ' — Job: ' + _viewJobId.substring(0, 8);
 
-                    // Re-fetch steps and status
-                    Promise.all([fetchJobSteps(), fetchJobStatus()]).then(function ([stepsData, statusData]) {
-                        const steps = stepsData.steps || [];
-                        const count = stepsData.count || 0;
-
-                        if (statusData) {
-                            updateStatus(statusData.status);
-                            _viewOutputDir = statusData.output_dir || _viewOutputDir;
+                    if (count === 0) {
+                        container.innerHTML = '<div class="no-jobs-msg"><span class="big">⏳</span>No steps recorded yet.<br>Run the project to see results here.</div>';
+                    } else {
+                        container.innerHTML = '';
+                        for (let i = 0; i < count; i++) {
+                            if (steps[i]) renderStep(steps[i]);
                         }
+                        _viewPrevStepCount = count;
+                    }
 
-                        if (count === 0) {
-                            container.innerHTML = '<div class="no-jobs-msg"><span class="big">⏳</span>No steps recorded yet.</div>';
-                        } else {
-                            container.innerHTML = '';
-                            for (let i = 0; i < count; i++) {
-                                if (steps[i]) renderStep(steps[i]);
-                            }
-                            _viewPrevStepCount = count;
-                        }
-
-                        // Restart polling
-                        if (_viewPollInterval) clearInterval(_viewPollInterval);
-                        _viewPollInterval = setInterval(pollView, 3000);
-                        btn.disabled = false;
-                    });
+                    if (_viewPollInterval) clearInterval(_viewPollInterval);
+                    _viewPollInterval = setInterval(pollView, 3000);
+                    btn.disabled = false;
                 });
             });
         }
@@ -688,7 +538,7 @@
             const input = document.getElementById('view-inject-input');
             const btn = document.getElementById('view-inject-btn');
             const instruction = input.value.trim();
-            if (!instruction || !_viewJobId) return;
+            if (!instruction || !_viewProjectId) return;
 
             btn.disabled = true;
             btn.textContent = 'INJECTING...';
@@ -697,7 +547,7 @@
             fetch('/api/agent/inject', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ job_id: _viewJobId, instruction: instruction })
+                body: JSON.stringify({ project_id: _viewProjectId, instruction: instruction })
             })
                 .then(function (r) { return r.json(); })
                 .then(function (data) {
@@ -718,16 +568,9 @@
                         const badge = document.getElementById('view-status');
                         badge.className = 'status-badge pending';
                         badge.textContent = 'CONTINUING...';
-                        // Reset step tracking so the View page picks up all new steps
-                        // from this continuation (previous _viewPrevStepCount may be
-                        // out of sync if the poll interval was left running during a
-                        // terminal state).
                         _viewPrevStepCount = 0;
-                        // Always restart polling when a continuation starts.
                         if (_viewPollInterval) clearInterval(_viewPollInterval);
                         _viewPollInterval = setInterval(pollView, 3000);
-                        // Immediate re-fetch so we don't wait up to 3s for the first
-                        // update to appear after the inject continuation starts.
                         setTimeout(function() { pollView(); }, 800);
                     } else {
                         const container = document.getElementById('view-steps');
@@ -738,10 +581,8 @@
                         entry.innerHTML = '<div class="step-tool" style="color:var(--mc-diamond);">📥 INJECTION SENT</div>';
                         container.appendChild(entry);
                         container.scrollTop = container.scrollHeight;
-                        // Ensure polling is active even for non-continuation injects
                         if (_viewPollInterval) clearInterval(_viewPollInterval);
                         _viewPollInterval = setInterval(pollView, 3000);
-                        // Immediate re-fetch so new steps appear quickly
                         setTimeout(function() { pollView(); }, 800);
                     }
                     setTimeout(function () {
@@ -773,27 +614,23 @@
         (async function init() {
             const container = document.getElementById('view-steps');
 
-            // Fetch project name for the title
             const projectName = await resolveProjectName();
 
-            // Resolve job ID (use latest if none specified)
-            const resolvedJobId = await resolveJobId();
-            if (!resolvedJobId) {
-                container.innerHTML = '<div class="no-jobs-msg"><span class="big">📋</span>No job to view yet.<br>Run the project first to see results here.</div>';
-                document.getElementById('view-status').className = 'status-badge stopped';
-                document.getElementById('view-status').textContent = 'NO JOB';
-                document.getElementById('view-title').textContent = 'Project: ' + projectName;
-                return;
-            }
-            _viewJobId = resolvedJobId;
-            document.getElementById('view-title').textContent = 'Project: ' + projectName + ' — Job: ' + _viewJobId.substring(0, 8);
-
-            // Resolve output directory first, so both step and status fetches use the same dir
-            _viewOutputDir = await resolveOutputDir();
+            // Resolve output directory
+            _viewOutputDir = await (async function() {
+                try {
+                    const resp = await fetch('/api/projects/' + _viewProjectId);
+                    if (resp.ok) {
+                        const project = await resp.json();
+                        return project.output_dir || '';
+                    }
+                } catch (e) { }
+                return '';
+            })();
 
             // Initial load
-            const stepsData = await fetchJobSteps();
-            const statusData = await fetchJobStatus();
+            const stepsData = await fetchProjectSteps();
+            const statusData = await fetchProjectStatus();
 
             const steps = stepsData.steps || [];
             const count = stepsData.count || 0;
@@ -804,14 +641,16 @@
             }
 
             if (count === 0) {
-                container.innerHTML = '<div class="no-jobs-msg"><span class="big">⏳</span>No steps recorded yet.<br>Steps will appear here as the agent works.</div>';
+                container.innerHTML = '<div class="no-jobs-msg"><span class="big">⏳</span>No steps recorded yet.<br>Run the project to see results here.</div>';
             } else {
-                container.innerHTML = '';  // Clear container before rendering
+                container.innerHTML = '';
                 for (let i = 0; i < count; i++) {
                     if (steps[i]) renderStep(steps[i]);
                 }
                 _viewPrevStepCount = count;
             }
+
+            document.getElementById('view-title').textContent = 'Project: ' + projectName;
 
             // Poll for updates
             _viewPollInterval = setInterval(pollView, 3000);
@@ -820,17 +659,6 @@
         // Cleanup on page unload
         window.addEventListener('beforeunload', function () {
             if (_viewPollInterval) clearInterval(_viewPollInterval);
-        });
-
-        document.addEventListener('DOMContentLoaded', function () {
-            // Fade out loading screen after 2.5s
-            var loadingScreen = document.getElementById('loading-screen');
-            if (loadingScreen) {
-                setTimeout(function () {
-                    loadingScreen.classList.add('fade-out');
-                    setTimeout(function () { loadingScreen.style.display = 'none'; }, 600);
-                }, 2500);
-            }
         });
     </script>
 </body>

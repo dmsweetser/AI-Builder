@@ -1,18 +1,13 @@
 // === Stateless UI — All state comes from /api/state ===
 // The UI is purely presentational. It fetches everything from the backend
-// and renders accordingly. No localStorage, no client-side caching,
-// no per-project tracking objects.
+// and renders accordingly. No localStorage, no client-side caching.
 
 let _uiState = {};        // Current state payload from /api/state
 let _pollInterval = null;  // Polling timer handle
-let _activeJobId = null;   // Currently viewed job (for live view)
 let _showArchived = false; // Filter toggle (kept in memory only)
-let currentProjectId = null; // Currently selected project (for inline HTML onclick handlers)
-let chatId = null;         // Currently open chat (for sendChat)
+let currentProjectId = null; // Currently selected project
+let chatId = null;         // Currently open chat
 let AVAILABLE_TOOLS = [];  // All tool names (loaded from backend)
-
-// === Live View Scroll Tracking ===
-let _liveViewPrevStepCount = 0;  // Last rendered step count for incremental updates
 
 // === Core State Fetch ===
 async function fetchState() {
@@ -28,20 +23,16 @@ async function fetchState() {
     return _uiState;
 }
 
-// === Init — Load everything from backend ===
+// === Init ===
 async function initUI() {
-    // Load initial state
     await fetchState();
-    
-    // Load available tools from backend
+
     fetch('/api/tools/status')
         .then(function(r) { return r.json(); })
         .then(function(toolStatus) {
             AVAILABLE_TOOLS = Object.keys(toolStatus).sort();
-            // Re-render tool selectors now that we have tool data
             var detailsSelector = document.getElementById('details-tool-selector');
             if (detailsSelector) {
-                // Rebuild if form is already open
                 var projectId = document.getElementById('run-project-id')?.value;
                 if (projectId) {
                     fetch('/api/projects/' + projectId + '/tools')
@@ -57,26 +48,23 @@ async function initUI() {
             }
         })
         .catch(function(err) { console.warn('Failed to load tools status:', err); });
-    
-    // Render everything based on backend state
+
     renderProjects();
     loadChats();
-    
-    // Start polling for updates
+
     if (_pollInterval) clearInterval(_pollInterval);
     _pollInterval = setInterval(async () => {
         await fetchState();
-        // Re-render the currently active panel
         const activePanel = document.querySelector('.panel.active');
         if (activePanel) {
             const panelId = activePanel.id;
             if (panelId === 'projects-panel' || panelId === 'project-details-panel') renderProjects();
             else if (panelId === 'chat-panel') loadChats();
         }
-    }, 5000); // Poll every 5 seconds
+    }, 5000);
 }
 
-// === Tab Management (stateless) ===
+// === Tab Management ===
 function showTab(tabName) {
     document.querySelectorAll('.panel').forEach(function(p) {
         p.classList.remove('active');
@@ -108,18 +96,18 @@ function toggleCreateForm() {
     }
 }
 
-// === Project Management (stateless) ===
+// === Project Management ===
 function renderProjects() {
     var projectList = document.getElementById('project-list');
     if (!projectList) return;
     projectList.innerHTML = '';
     var projects = _uiState.projects || [];
-    
+
     if (projects.length === 0) {
         projectList.innerHTML = '<div class="note">NO PROJECTS FOUND. ADD ONE BELOW.</div>';
         return;
     }
-    
+
     projects.forEach(function(project) {
         var projectItem = document.createElement('div');
         projectItem.className = 'project-item';
@@ -133,16 +121,18 @@ function renderProjects() {
         nameSpan.className = 'project-item-name';
         nameSpan.textContent = project.name || 'Untitled';
         header.appendChild(nameSpan);
+
         // Status badge
         var statusBadge = document.createElement('span');
+        var isRunning = _uiState.running && _uiState.running.some(function(r) { return r.project_id === project.id; });
         var status = project.status || 'idle';
+        if (isRunning) {
+            status = 'running';
+        }
         statusBadge.className = 'project-item-status';
         if (status === 'running') {
             statusBadge.classList.add('running');
             statusBadge.textContent = 'RUNNING';
-        } else if (status === 'queued') {
-            statusBadge.classList.add('queued');
-            statusBadge.textContent = 'QUEUED';
         } else if (project.run_number > 0) {
             statusBadge.classList.add('completed');
             statusBadge.textContent = 'COMPLETED';
@@ -170,29 +160,29 @@ function renderProjects() {
         // Actions
         var actions = document.createElement('div');
         actions.className = 'project-item-actions';
-        var status = project.status || 'idle';
-        // VIEW button always visible
+
+        // VIEW button — always visible
         var viewBtn = document.createElement('button');
         viewBtn.className = 'btn btn-sm btn-info';
         viewBtn.textContent = '👁 VIEW';
         viewBtn.onclick = function(e) {
             e.stopPropagation();
-            var activeJobs = _uiState.active_jobs || {};
-            var activeJob = activeJobs[project.id];
-            var activeJobId = activeJob ? activeJob.job_id : null;
-            openViewInNewTab(project.id, activeJobId || project.last_job_id);
+            openViewInNewTab(project.id);
         };
+
+        // RUN button
         var runBtn = document.createElement('button');
         runBtn.className = 'btn btn-sm btn-primary';
         runBtn.textContent = 'RUN';
-        // Disable run button when project is running or queued
-        if (status === 'running' || status === 'queued') {
+        if (status === 'running') {
             runBtn.disabled = true;
             runBtn.style.opacity = '0.4';
             runBtn.style.cursor = 'not-allowed';
             runBtn.textContent = 'RUNNING';
         }
         runBtn.onclick = function(e) { e.stopPropagation(); runProjectFromList(project); };
+
+        // STOP button — only when running
         var stopBtn = document.createElement('button');
         stopBtn.className = 'btn btn-sm btn-danger';
         stopBtn.textContent = 'STOP';
@@ -207,70 +197,67 @@ function renderProjects() {
             stopBtn.style.display = 'none';
             actions.appendChild(stopBtn);
         }
-        var resetBtn = document.createElement('button');
-        resetBtn.className = 'btn btn-sm btn-secondary';
-        resetBtn.textContent = 'RESET';
-        resetBtn.onclick = function(e) { e.stopPropagation(); resetProject(project.id); };
-        actions.appendChild(resetBtn);
+
+        // Archive button
         var archiveBtn = document.createElement('button');
         archiveBtn.className = 'btn btn-sm btn-secondary';
         archiveBtn.textContent = project.isArchived ? '📤' : '📦';
         archiveBtn.title = project.isArchived ? 'Unarchive' : 'Archive';
         archiveBtn.onclick = function(e) { e.stopPropagation(); archiveProject(project.id, project.isArchived, e.target); };
         actions.appendChild(archiveBtn);
+
+        // Delete button
         var delBtn = document.createElement('button');
         delBtn.className = 'btn btn-sm btn-danger';
         delBtn.textContent = 'DEL';
         delBtn.onclick = function(e) { e.stopPropagation(); deleteProject(project.id); };
         actions.appendChild(delBtn);
+
         meta.appendChild(actions);
         projectItem.appendChild(meta);
         projectList.appendChild(projectItem);
     });
 }
 
+// Run a project by ID (used from details panel)
 function runProject(projectId) {
-    // Save project first, then run
-    saveProjectChanges()
-        .then(function() { _doRunProject(projectId); })
-        .catch(function(err) {
-            console.error('Failed to save project:', err);
-            showNotification('Failed to save project changes. Please try again.', 'info');
-        });
+    if (!projectId) { showNotification('No project selected.', 'warning'); return; }
+    var project = (_uiState.projects || []).find(function(p) { return p.id === projectId; });
+    if (!project) {
+        fetch('/api/projects/' + projectId)
+            .then(function(r) { return r.json(); })
+            .then(function(proj) { _runProject(proj); })
+            .catch(function(err) { showNotification('Failed to load project.', 'error'); });
+    } else {
+        _runProject(project);
+    }
 }
 
-// Run a project directly from the project list (bypasses form-based save)
-function runProjectFromList(project) {
-    // Reset scroll tracking for new run
-    _liveViewPrevStepCount = 0;
-
+function _runProject(project) {
     var rootDir = project.rootDirectory || '';
     var instructions = project.instructions || '';
 
     if (!rootDir) { showNotification('Please set a root directory first.', 'info'); return; }
 
-    // Show spinner on the Run button
     var runBtn = document.getElementById('details-run-btn');
     if (runBtn) { runBtn.disabled = true; runBtn.innerHTML = '<span class="run-spinner"></span> RUNNING...'; }
 
-    fetch('/api/agent/run', {
+    fetch('/api/projects/' + project.id + '/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project_id: project.id, rootDirectory: rootDir, instructions: instructions })
     })
     .then(function(response) {
-        if (!response.ok) throw new Error('Failed to start agent run');
+        if (!response.ok) throw new Error('Failed to start project run');
         return response.json();
     })
     .then(function(data) {
         if (data.error) throw new Error(data.error);
-        // Open VIEW in new tab
-        openViewInNewTab(project.id, data.job_id);
-        showNotification('Run started — VIEW opened.', 'success');
+        showNotification('Run started!', 'success');
         fetchState();
     })
     .catch(function(err) {
-        console.error('Agent run error:', err);
+        console.error('Project run error:', err);
         showNotification('Failed to start run: ' + err.message, 'error');
     })
     .finally(function() {
@@ -278,51 +265,33 @@ function runProjectFromList(project) {
     });
 }
 
-function _doRunProject(projectId, overrideInstruction) {
-    var rootDir = '';
-    var instructions = '';
+// Run a project directly from the project list
+function runProjectFromList(project) {
+    var rootDir = project.rootDirectory || '';
+    var instructions = project.instructions || '';
 
-    // If called from project details form, read from form fields
-    if (document.getElementById('details-root-dir')) {
-        rootDir = document.getElementById('details-root-dir').value;
-        instructions = overrideInstruction || document.getElementById('details-instructions').value;
-    }
-    // If rootDir is empty, try to get from state
-    if (!rootDir) {
-        var project = (_uiState.projects || []).find(function(p) { return p.id === projectId; });
-        if (project) {
-            rootDir = project.rootDirectory || '';
-            instructions = overrideInstruction || project.instructions || '';
-        }
-    }
     if (!rootDir) { showNotification('Please set a root directory first.', 'info'); return; }
 
-    // Reset scroll tracking for new run
-    _liveViewPrevStepCount = 0;
-
-    // Show spinner on the Run button
     var runBtn = document.getElementById('details-run-btn');
     if (runBtn) { runBtn.disabled = true; runBtn.innerHTML = '<span class="run-spinner"></span> RUNNING...'; }
 
-    fetch('/api/agent/run', {
+    fetch('/api/projects/' + project.id + '/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: projectId, rootDirectory: rootDir, instructions: instructions })
+        body: JSON.stringify({ project_id: project.id, rootDirectory: rootDir, instructions: instructions })
     })
     .then(function(response) {
-        if (!response.ok) throw new Error('Failed to start agent run');
+        if (!response.ok) throw new Error('Failed to start project run');
         return response.json();
     })
     .then(function(data) {
         if (data.error) throw new Error(data.error);
-        _activeJobId = data.job_id;
-        // Open VIEW in new tab
-        openViewInNewTab(projectId, data.job_id);
+        openViewInNewTab(project.id);
         showNotification('Run started — VIEW opened.', 'success');
         fetchState();
     })
     .catch(function(err) {
-        console.error('Agent run error:', err);
+        console.error('Project run error:', err);
         showNotification('Failed to start run: ' + err.message, 'error');
     })
     .finally(function() {
@@ -330,81 +299,17 @@ function _doRunProject(projectId, overrideInstruction) {
     });
 }
 
-// Event delegation for approve/reject buttons
-document.addEventListener('click', function(e) {
-    var btn = e.target.closest('[data-url]');
-    if (!btn) return;
-    var url = btn.dataset.url;
-    var outputDir = btn.dataset.outputDir || '';
-    var jobId = btn.dataset.jobId || '';
-    var isApprove = url.indexOf('/approve') !== -1;
-    btn.disabled = true;
-    btn.textContent = isApprove ? '⏳ APPROVING...' : '⏳ REJECTING...';
-    fetch(url, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({project_output_dir: outputDir})
-    })
-    .then(function(r) { return r.json(); })
-    .then(function(data) {
-        if (isApprove && data.status === 'approved') {
-            showNotification('Tool approved! The agent will continue shortly.', 'info');
-            clearPendingApprovalState();
-        } else if (!isApprove && data.status === 'rejected') {
-            showNotification('Tool rejected. The agent will choose a different approach.', 'info');
-            clearPendingApprovalState();
-        } else {
-            showNotification('Failed: ' + (data.error || 'Unknown error', 'info'));
-        }
-        fetchState();
-    })
-    .catch(function(err) { console.error('Failed:', err); showNotification('Failed to process tool action.', 'info'); })
-    .finally(function() {
-        btn.disabled = false;
-        btn.textContent = isApprove ? '✅ APPROVE' : '❌ REJECT';
-    });
-});
-
-// Event delegation for bash tool delete buttons
-document.addEventListener('click', function(e) {
-    var delBtn = e.target.closest('[data-delete-bash-tool]');
-    if (!delBtn) return;
-    var pid = delBtn.dataset.projectId;
-    var toolName = delBtn.dataset.toolName;
-    if (pid && toolName) deleteBashTool(pid, toolName);
-});
-
-function clearPendingApprovalState() {
-    var actions = document.getElementById('pending-approval-actions');
-    if (actions) actions.innerHTML = '<div style="color:var(--success);font-size:12px;">✅ Tool action processed. The agent will resume automatically.</div>';
-    var statusText = document.getElementById('agent-status-text');
-    if (statusText) { statusText.textContent = 'AGENT RUNNING'; statusText.style.color = ''; statusText.style.fontWeight = ''; }
-}
-
 function stopProject(projectId) {
-    fetch('/api/queue/running/stop', { method: 'POST' }).catch(function() {});
     fetch('/api/projects/' + projectId + '/stop', { method: 'POST' }).catch(function() {});
     fetchState();
 }
 
-function resetRunButtons() {
-    var runBtn = document.getElementById('details-run-btn');
-    var stopBtn = document.getElementById('details-stop-btn');
-    if (runBtn) {
-        runBtn.disabled = false;
-        runBtn.innerHTML = 'RUN AI BUILDER';
-    }
-    if (stopBtn) stopBtn.style.display = 'none';
-}
-
 function selectProject(projectId) {
-    resetRunButtons();
     currentProjectId = projectId;
     document.getElementById('projects-panel').classList.remove('active');
     document.getElementById('project-details-panel').classList.add('active');
     window.scrollTo(0, 0);
-    
-    // Get project from state or fetch
+
     var project = (_uiState.projects || []).find(function(p) { return p.id === projectId; });
     if (!project) {
         fetch('/api/projects/' + projectId)
@@ -445,43 +350,21 @@ function _populateProjectForm(project) {
             buildToolSelector(project.disabled_tools || [], []);
         });
     loadBashTools(project.id);
-    // Check for running job
-    var activeJob = (_uiState.active_jobs || {})[project.id];
+
+    // Check for running engine
+    var isRunning = _uiState.running && _uiState.running.some(function(r) { return r.project_id === project.id; });
     var liveBtn = document.getElementById('details-live-btn');
     var stopBtn = document.getElementById('details-stop-btn');
-    if (activeJob) {
-        if (liveBtn) liveBtn.style.display = 'inline-block';
-        if (stopBtn) stopBtn.style.display = 'inline-block';
-    } else {
-        // Always show VIEW button even when idle (shows last completed run)
-        if (liveBtn) liveBtn.style.display = 'inline-block';
-        if (stopBtn) stopBtn.style.display = 'none';
-    }
+    if (liveBtn) liveBtn.style.display = 'inline-block';
+    if (stopBtn) stopBtn.style.display = isRunning ? 'inline-block' : 'none';
 }
 
 function goBackToProjects() {
     saveProjectChanges().finally(function() {
-        _goBackToProjects();
+        document.getElementById('project-details-panel').classList.remove('active');
+        document.getElementById('projects-panel').classList.add('active');
+        fetchState();
     });
-}
-
-function _goBackToProjects() {
-    _activeJobId = null;
-    _liveViewPrevStepCount = 0;
-    document.getElementById('project-details-panel').classList.remove('active');
-    document.getElementById('projects-panel').classList.add('active');
-    fetchState();
-}
-
-function resetProject(projectId) {
-    if (!confirm('Reset project "' + projectId + '"? This will clear all run history and output.')) return;
-    fetch('/api/projects/' + projectId + '/reset', { method: 'POST' })
-        .then(function(r) { return r.json(); })
-        .then(function(data) {
-            if (data.status === 'reset') { fetchState(); showNotification('Project reset successfully!', 'info'); }
-            else showNotification('Failed to reset project: ' + (data.error || 'Unknown error'), 'info');
-        })
-        .catch(function(err) { console.error('Failed to reset project:', err); showNotification('Failed to reset project.', 'info'); });
 }
 
 function deleteProject(projectId) {
@@ -505,10 +388,6 @@ function toggleArchived() {
     fetchState();
 }
 
-function autoSaveProject() {
-    saveProjectChanges();
-}
-
 function saveProjectChanges() {
     var projectId = document.getElementById('run-project-id') ? document.getElementById('run-project-id').value : null;
     if (!projectId) return Promise.resolve();
@@ -516,13 +395,11 @@ function saveProjectChanges() {
     var unchecked = document.querySelectorAll('#details-tool-selector input[type="checkbox"]:not(:checked)');
     var disabledTools = [];
     unchecked.forEach(function(cb) { disabledTools.push(cb.value); });
-    // Save disabled_tools
     fetch('/api/projects/' + projectId + '/tools', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({disabled_tools: disabledTools})
     }).catch(function(err) { console.error('Failed to save project tools:', err); });
-    // Save other fields
     return fetch('/api/projects/' + projectId, { method: 'POST', body: formData })
         .then(function(res) { return res.json(); })
         .then(function(data) {
@@ -573,28 +450,25 @@ function buildToolSelectorForElement(elementId, disabledTools, customTools) {
 
 // === Chat ===
 function loadChats() {
-    // Reload state from the consolidated endpoint first
-    fetchState().then(function() {
-        fetch('/api/chats')
-            .then(function(r) { return r.json(); })
-            .then(function(chats) {
-                var list = document.getElementById('chat-list');
-                if (!list) return;
-                list.innerHTML = '';
-                if (!chats.length) { list.innerHTML = '<div class="note">NO CHATS FOUND.</div>'; return; }
-                chats.forEach(function(chat) {
-                    var item = document.createElement('div');
-                    item.className = 'chat-item';
-                    var nameSpan = document.createElement('span');
-                    nameSpan.className = 'chat-item-name';
-                    nameSpan.textContent = chat.title || 'New Chat';
-                    item.appendChild(nameSpan);
-                    item.onclick = function() { openChat(chat.id); };
-                    list.appendChild(item);
-                });
-            })
-            .catch(function(err) { console.error('Failed to load chats:', err); });
-    });
+    fetch('/api/chats')
+        .then(function(r) { return r.json(); })
+        .then(function(chats) {
+            var list = document.getElementById('chat-list');
+            if (!list) return;
+            list.innerHTML = '';
+            if (!chats.length) { list.innerHTML = '<div class="note">NO CHATS FOUND.</div>'; return; }
+            chats.forEach(function(chat) {
+                var item = document.createElement('div');
+                item.className = 'chat-item';
+                var nameSpan = document.createElement('span');
+                nameSpan.className = 'chat-item-name';
+                nameSpan.textContent = chat.title || 'New Chat';
+                item.appendChild(nameSpan);
+                item.onclick = function() { openChat(chat.id); };
+                list.appendChild(item);
+            });
+        })
+        .catch(function(err) { console.error('Failed to load chats:', err); });
 }
 
 function newChat() {
@@ -674,7 +548,6 @@ function sendChat() {
     sendBtn.disabled = true;
     input.disabled = true;
 
-    // Build user message with optional image preview
     var userDiv = document.createElement('div');
     userDiv.className = 'chat-msg user';
     var userBody = document.createElement('div');
@@ -712,7 +585,6 @@ function sendChat() {
     if (fileInput) fileInput.value = '';
     log.scrollTop = log.scrollHeight;
 
-    // Send to backend with optional image data
     var payload = { content: content || '' };
     if (imageData) {
         payload.image = imageData;
@@ -870,17 +742,6 @@ function saveSettings() {
 
 function closeActionsModal() { document.getElementById('actions-modal').style.display = 'none'; }
 
-function confirmRootPathChangeProceed() {
-    document.getElementById('root-path-confirmation-modal').style.display = 'none';
-    autoSaveProject();
-}
-
-function cancelRootPathChange() {
-    document.getElementById('root-path-confirmation-modal').style.display = 'none';
-    var el = document.getElementById(pendingRootPathElementId);
-    if (el) el.blur();
-}
-
 function showNotification(message, type) {
     showNotificationModal(message, type);
 }
@@ -913,22 +774,12 @@ function closeNotificationModal() {
     }
 }
 
-function showNotificationModalPromise(message, type) {
-    return new Promise(function(resolve) {
-        showNotificationModal(message, type);
-        _notificationResolve = resolve;
-    });
-}
-
 document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape') {
         var notifModal = document.getElementById('notification-modal');
         if (notifModal && notifModal.style.display === 'flex') closeNotificationModal();
     }
 });
-
-// === Live View Functions ===
-// Note: showLiveView / showLiveViewForJob / _doShowLiveView / refreshLiveView removed — VIEW now opens in a new tab
 
 // === Bash Tool Management ===
 function toggleBashToolForm() {
@@ -1108,8 +959,8 @@ function deleteBashTool(pid, toolName) {
 }
 
 // === Open View in New Tab ===
-function openViewInNewTab(projectId, jobId) {
-    var url = '/view/' + projectId + (jobId ? '?job=' + jobId : '');
+function openViewInNewTab(projectId) {
+    var url = '/view/' + projectId;
     window.open(url, '_blank');
 }
 
@@ -1200,9 +1051,8 @@ document.addEventListener('click', function(e) {
     copyToClipboard(decoded, btn);
 });
 
-// === DOM Ready — Initialize UI ===
+// === DOM Ready ===
 document.addEventListener('DOMContentLoaded', function() {
-    // Fade out loading screen after 2.5s
     var loadingScreen = document.getElementById('loading-screen');
     if (loadingScreen) {
         setTimeout(function() {
@@ -1211,7 +1061,6 @@ document.addEventListener('DOMContentLoaded', function() {
         }, 2500);
     }
 
-    // Tab navigation
     document.querySelectorAll('.tab-btn').forEach(function(btn) {
         btn.addEventListener('click', function() {
             var tabName = this.getAttribute('data-tab');
@@ -1219,7 +1068,6 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     });
 
-    // Project form submit
     var form = document.getElementById('add-project-form');
     if (form) {
         form.addEventListener('submit', function(e) {
@@ -1276,17 +1124,13 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    // Close modals on Escape key
     document.addEventListener('keydown', function(e) {
         if (e.key === 'Escape') {
             var actionsModal = document.getElementById('actions-modal');
-            var rootModal = document.getElementById('root-path-confirmation-modal');
             if (actionsModal && actionsModal.style.display === 'flex') closeActionsModal();
-            if (rootModal && rootModal.style.display === 'flex') cancelRootPathChange();
         }
     });
 
-    // Trap focus in modals
     document.querySelectorAll('.modal').forEach(function(modal) {
         modal.addEventListener('keydown', function(e) {
             if (e.key !== 'Tab') return;
@@ -1299,6 +1143,5 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     });
 
-    // === INIT: Load everything from backend ===
     initUI();
 });

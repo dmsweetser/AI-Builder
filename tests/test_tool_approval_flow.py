@@ -374,18 +374,13 @@ class TestAppApprovalFlow(unittest.TestCase):
     def tearDown(self):
         _reset_registry()
 
-    def test_find_project_and_resume_engine_loads_step_history(self):
-        """_find_project_and_resume_engine should load step history from
-        job_history and pass it to _run_engine_in_background."""
-        from app import _find_project_and_resume_engine, job_history
+    def test_find_project_and_resume_engine_loads_project_config(self):
+        """_find_project_and_resume_engine should load project config from disk
+        and pass it to _run_engine_in_background."""
+        from app import _find_project_and_resume_engine, PROJECTS_DIR
 
         tmpdir = tempfile.mkdtemp()
-        # Save original state and restore on exit
-        original_job_history = list(job_history)
         try:
-            # Use the app's actual PROJECTS_DIR so load_projects() finds our file
-            from app import PROJECTS_DIR
-            original_projects_dir = PROJECTS_DIR
             project = {
                 "id": "test-project-flow",
                 "name": "Test Project Flow",
@@ -393,26 +388,14 @@ class TestAppApprovalFlow(unittest.TestCase):
                 "instructions": "Create and use a tool.",
                 "output_dir": tmpdir,
                 "run_number": 1,
-                "last_job_id": "test-job-flow",
                 "disabled_tools": [],
             }
 
             # Create the project file (load_projects expects project.json inside the pid dir)
-            os.makedirs(original_projects_dir, exist_ok=True)
-            project_file = os.path.join(original_projects_dir, "test-project-flow", "project.json")
+            project_file = os.path.join(PROJECTS_DIR, "test-project-flow", "project.json")
             os.makedirs(os.path.dirname(project_file), exist_ok=True)
             with open(project_file, 'w') as f:
                 json.dump(project, f)
-
-            # Add a fake job history entry with step_history
-            fake_step_history = [
-                {
-                    "step": 1,
-                    "tool": "create_tool",
-                    "params": {"name": "my_tool"},
-                    "result": {"success": True, "content": "Tool proposed."},
-                },
-            ]
 
             # Patch _run_engine_in_background to capture its arguments
             captured_args = {}
@@ -421,43 +404,24 @@ class TestAppApprovalFlow(unittest.TestCase):
             def capture_run_engine(*args, **kwargs):
                 captured_args.update(kwargs)
                 thread_done.set()
-                # Return a mock result to avoid actually running the engine
                 return {"result": {"status": "completed", "steps": 0},
                         "engine": MagicMock()}
 
-            # Replace job_history with only our test entry to avoid stale data
-            job_history[:] = [{
-                "job_id": "test-job-flow",
-                "project_id": "test-project-flow",
-                "project_name": "Test Project Flow",
-                "status": "pending_approval",
-                "instructions": "Create and use a tool.",
-                "timestamp": "2026-01-01T00:00:00",
-                "step_history": fake_step_history,
-            }]
-
             with patch('app._run_engine_in_background', side_effect=capture_run_engine):
                 _find_project_and_resume_engine(tmpdir, "my_tool")
-                # Wait for the background thread to execute the patched function
                 thread_done.wait(timeout=5)
 
-            # Verify that prev_step_history was passed
-            self.assertIn("prev_step_history", captured_args,
-                "prev_step_history should be passed to _run_engine_in_background")
-            self.assertIsNotNone(captured_args["prev_step_history"],
-                "prev_step_history should not be None when job_history has entries")
-            # Check that it contains the create_tool step
-            tool_names = [s.get("tool") for s in captured_args["prev_step_history"]]
-            self.assertIn("create_tool", tool_names,
-                f"prev_step_history should contain the create_tool step. Got tools: {tool_names}")
+            # Verify that the project config was loaded
+            self.assertIn("project_config", captured_args,
+                "project_config should be passed to _run_engine_in_background")
+            self.assertEqual(captured_args["project_config"]["rootDirectory"], tmpdir)
+            self.assertEqual(captured_args["project_config"]["instructions"], "Create and use a tool.")
 
             # Cleanup
-            shutil.rmtree(os.path.join(original_projects_dir, "test-project-flow"), ignore_errors=True)
+            shutil.rmtree(os.path.join(PROJECTS_DIR, "test-project-flow"), ignore_errors=True)
 
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
-            # Restore original job_history
-            job_history[:] = original_job_history
 
 
 if __name__ == '__main__':

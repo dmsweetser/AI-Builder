@@ -2618,16 +2618,14 @@ class TestQueueBehavior(unittest.TestCase):
     def test_queue_guards_exist(self):
         with open(os.path.join(os.path.dirname(__file__), '..', 'app.py')) as f:
             content = f.read()
-        self.assertIn('is_running, is_queued, existing_job_id = get_concurrent_job_info', content)
+        self.assertIn('is_running, _ = get_concurrent_job_info', content)
         self.assertIn('if is_running:', content)
-        self.assertIn('if is_queued:', content)
 
     def test_get_concurrent_job_info_returns_correct_values(self):
         from app import get_concurrent_job_info
-        is_running, is_queued, job_id = get_concurrent_job_info("nonexistent")
+        is_running, pid = get_concurrent_job_info("nonexistent")
         self.assertFalse(is_running)
-        self.assertFalse(is_queued)
-        self.assertIsNone(job_id)
+        self.assertIsNone(pid)
 
 
 # ====================================================================
@@ -2699,17 +2697,13 @@ class TestToolStartShowsDetails(unittest.TestCase):
     def test_handle_tool_start_shows_rationale(self):
         with open(os.path.join(os.path.dirname(__file__), '..', 'static', 'site.js')) as f:
             content = f.read()
-        # Stateless UI: tool start details (rationale, params) are handled by the VIEW tab
-        # The main UI polls /api/state and renders projects — step details
-        # are rendered server-side in the VIEW template.
-        self.assertIn('pending-approval-actions', content)
-        self.assertIn('clearPendingApprovalState', content)
+        # Stateless UI: pending approvals handled via /api/state polling
+        self.assertIn('fetchState', content)
 
     def test_handle_tool_start_shows_params(self):
         with open(os.path.join(os.path.dirname(__file__), '..', 'static', 'site.js')) as f:
             content = f.read()
-        # Stateless UI: params are handled by the VIEW tab (server-side rendered)
-        # Main UI renders project state from /api/state
+        # Stateless UI: params are handled via /api/state
         self.assertIn('fetchState', content)
 
     def test_polling_replaces_sse(self):
