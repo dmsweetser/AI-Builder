@@ -1870,7 +1870,7 @@ class AgentEngine:
                     f"Response preview: {response}"
                 )
 
-                if self.was_runaway:
+                if self.llm.was_runaway:
                     self.logger.info(
                         f"Runaway truncation detected (response >= {_RUNAWAY_CHAR_THRESHOLD} chars). "
                         f"Injecting runaway-specific format reminder."
