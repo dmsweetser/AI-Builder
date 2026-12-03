@@ -38,6 +38,17 @@ def build_grep_args(pattern: str, search_dir: str) -> list | None:
         return None
 
 
+def _abbreviate_line(line: str, max_visible: int = 200) -> str:
+    """Shorten lines that are too long so the full line doesn't overwhelm.
+
+    Keeps *max_visible* characters total (prefix + ellipsis + suffix).
+    """
+    if len(line) <= max_visible:
+        return line.rstrip('\n\r')
+    half = max_visible // 2
+    return line[:half] + ' ... ' + line[-(max_visible - half):].rstrip('\n\r')
+
+
 def _windows_findstr(pattern: str, search_dir: str) -> ToolResult:
     """Use findstr on Windows for faster searching than Python os.walk."""
     matches = []
@@ -57,7 +68,7 @@ def _windows_findstr(pattern: str, search_dir: str) -> ToolResult:
                     if len(parts) >= 2:
                         if any(d in parts[0] for d in ['.git', '__pycache__', 'node_modules', 'venv']):
                             continue
-                        matches.append(line)
+                        matches.append(_abbreviate_line(line, max_visible=300))
     except subprocess.TimeoutExpired:
         return ToolResult(False, "", error="findstr timed out after 30s")
     except Exception as e:
@@ -81,7 +92,7 @@ def python_grep_impl(pattern: str, search_dir: str, root_dir: str) -> ToolResult
                         for line_no, line in enumerate(f, 1):
                             if pattern in line:
                                 rel = os.path.relpath(fpath, root_dir)
-                                matches.append(f"{rel}:{line_no}: {line.rstrip()}")
+                                matches.append(f"{rel}:{line_no}: {_abbreviate_line(line)}")
                                 if len(matches) >= 50:
                                     return ToolResult(True, "\n".join(matches), summary=f"{len(matches)} matches")
                 except (OSError, PermissionError):

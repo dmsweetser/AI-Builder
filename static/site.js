@@ -253,7 +253,8 @@ function _runProject(project) {
     })
     .then(function(data) {
         if (data.error) throw new Error(data.error);
-        showNotification('Run started!', 'success');
+        openViewInNewTab(project.id);
+        showNotification('Run started — VIEW opened.', 'success');
         fetchState();
     })
     .catch(function(err) {

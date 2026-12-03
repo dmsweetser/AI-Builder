@@ -324,19 +324,63 @@
                 resultDiv.textContent = 'Generating...';
                 entry.appendChild(resultDiv);
 
-                // Fetch live response from current_response.txt
+                // Fetch live response from current_response.txt, polling while running
                 (function fetchLiveResponse(pid, resultEl) {
-                    fetch('/api/projects/' + _viewProjectId + '/status')
-                        .then(function (r) { return r.json(); })
-                        .then(function (data) {
-                            var live = data && data.pending_tools ? 'yes' : '';
-                            if (live) {
-                                resultEl.textContent = 'Waiting for tool approval...';
-                            } else {
-                                resultEl.textContent = 'Waiting for response...';
-                            }
-                        })
-                        .catch(function () { resultEl.textContent = 'Response unavailable'; });
+                    function poll() {
+                        fetch('/api/projects/' + pid + '/status')
+                            .then(function (r) { return r.json(); })
+                            .then(function (data) {
+                                // Stop polling if the project is in a terminal state
+                                var st = data && data.status;
+                                if (st && (st === 'completed' || st === 'error' || st === 'stopped')) {
+                                    // Final read
+                                    var outputDir = data && data.output_dir ? data.output_dir : '';
+                                    if (outputDir) {
+                                        fetch('/api/projects/' + pid + '/response')
+                                            .then(function (r) { return r.text(); })
+                                            .then(function (text) {
+                                                if (text && text.trim()) {
+                                                    resultEl.textContent = text.trim();
+                                                } else {
+                                                    resultEl.textContent = 'Waiting for response...';
+                                                }
+                                            })
+                                            .catch(function () {
+                                                resultEl.textContent = 'Waiting for response...';
+                                            });
+                                    }
+                                    return;
+                                }
+
+                                var hasPending = data && data.pending_tools && data.pending_tools.length > 0;
+                                if (hasPending) {
+                                    resultEl.textContent = 'Waiting for tool approval...';
+                                } else {
+                                    var outputDir = data && data.output_dir ? data.output_dir : '';
+                                    if (outputDir) {
+                                        fetch('/api/projects/' + pid + '/response')
+                                            .then(function (r) { return r.text(); })
+                                            .then(function (text) {
+                                                if (text && text.trim()) {
+                                                    resultEl.textContent = text.trim();
+                                                } else {
+                                                    resultEl.textContent = 'Waiting for response...';
+                                                }
+                                            })
+                                            .catch(function () {
+                                                resultEl.textContent = 'Waiting for response...';
+                                            });
+                                    } else {
+                                        resultEl.textContent = 'Waiting for response...';
+                                    }
+                                }
+                            })
+                            .catch(function () { /* silently ignore fetch errors */ });
+                    }
+                    poll();
+                    var interval = setInterval(poll, 3000);
+                    // Clean up on page unload
+                    window.addEventListener('beforeunload', function () { clearInterval(interval); });
                 })(_viewProjectId, resultDiv);
             } else if (step.tool === 'respond_to_user') {
                 entry.classList.add('llm-step');

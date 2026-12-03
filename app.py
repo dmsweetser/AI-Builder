@@ -65,19 +65,28 @@ SETTINGS_FILE = os.path.join(_AIB_INSTANCE, "settings.json")
 
 # --- Global State (Thread-Safe) ---
 # Per-project concurrency guard — single engine per project.
-_project_locks: Dict[str, threading.Lock] = {}
+_project_locks: Dict[str, threading.Lock] = {}  # RLock instances (broad type for compat)
 _project_locks_lock = threading.Lock()
 
-def _get_project_lock(project_id: str) -> threading.Lock:
-    """Return (or create) a per-project lock for serialising engine starts."""
+def _get_project_lock(project_id: str) -> threading.RLock:
+    """Return (or create) a per-project lock for serialising engine starts.
+
+    Uses RLock so the owning thread can release it multiple times without
+    raising ``RuntimeError: release unlocked lock`` when the stop handler
+    and the engine thread both attempt a release in the same finally block.
+    """
     with _project_locks_lock:
         if project_id not in _project_locks:
-            _project_locks[project_id] = threading.Lock()
+            _project_locks[project_id] = threading.RLock()
         return _project_locks[project_id]
 
 # Track currently running engines per project: project_id -> { engine_stop, project_config, output_dir }
 _running_engines: Dict[str, Dict[str, Any]] = {}
 _running_engines_lock = threading.Lock()
+
+# Track which projects have acquired their proj_lock (for safe stop handling)
+_lock_acquired_flags: Dict[str, threading.Event] = {}
+_lock_flags_lock = threading.Lock()
 
 # Track the active SSE event queue per output_dir
 _sse_event_queues: Dict[str, queue.Queue] = {}
@@ -408,10 +417,35 @@ def api_stop_project(pid):
                 stop_event.set()
             del _running_engines[pid]
 
-    # Release the project lock so a new run can start
+    # If the engine thread hasn't acquired its lock yet (race condition
+    # between run and stop), force-release it so a new run can start.
+    # If the engine thread has already acquired it, it will release
+    # naturally in its finally block — do NOT release twice.
     proj_lock = _get_project_lock(pid)
-    if proj_lock.locked():
-        proj_lock.release()
+    with _lock_flags_lock:
+        flag = _lock_acquired_flags.get(pid)
+    if flag is None or not flag.is_set():
+        # Engine thread hasn't acquired the lock yet — it's still held
+        # by this HTTP request thread's attempt (or never acquired).
+        # We can't safely call release() on a Lock we don't know we hold.
+        # Instead, just wait briefly for the engine thread to finish,
+        # then the lock will be released naturally.
+        deadline = time.monotonic() + 5.0
+        while flag is None or (not flag.is_set() and time.monotonic() < deadline):
+            time.sleep(0.01)
+            with _lock_flags_lock:
+                flag = _lock_acquired_flags.get(pid)
+        # If the engine thread never started, the lock was never acquired
+        # by anyone — nothing to release.
+    else:
+        # Engine thread acquired the lock. Wait for it to release.
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            with _lock_flags_lock:
+                flag = _lock_acquired_flags.get(pid)
+            if flag is None:
+                break
+            time.sleep(0.05)
 
     # Update project status
     project, _ = get_project(pid)
@@ -426,7 +460,17 @@ def _run_engine_for_project(project_config: Dict[str, Any], output_dir: str):
     """Run the agent engine for a project in the background."""
     pid = project_config["id"]
     proj_lock = _get_project_lock(pid)
+
+    # Signal that this thread is about to acquire the lock
+    with _lock_flags_lock:
+        _lock_acquired_flags[pid] = threading.Event()
+
     proj_lock.acquire()
+
+    # Mark lock as acquired
+    with _lock_flags_lock:
+        if pid in _lock_acquired_flags:
+            _lock_acquired_flags[pid].set()
 
     try:
         engine_stop = threading.Event()
@@ -456,6 +500,8 @@ def _run_engine_for_project(project_config: Dict[str, Any], output_dir: str):
         with _running_engines_lock:
             _running_engines.pop(pid, None)
         proj_lock.release()
+        with _lock_flags_lock:
+            _lock_acquired_flags.pop(pid, None)
 
 
 def run_with_agent_engine(project_config: Dict[str, Any], output_dir: str = None, stop_event=None) -> Dict[str, Any]:
@@ -929,10 +975,29 @@ def api_agent_inject():
                 if stop_event:
                     stop_event.set()
 
-        # Release the project lock so the new engine can start
+        # Release the project lock so the new engine can start.
+        # Use RLock semantics: only release if we know the lock hasn't been
+        # acquired by the engine thread yet (it will release naturally).
         proj_lock = _get_project_lock(project_id)
-        if proj_lock.locked():
-            proj_lock.release()
+        with _lock_flags_lock:
+            flag = _lock_acquired_flags.get(project_id)
+        if flag is None or not flag.is_set():
+            # Engine thread hasn't acquired the lock yet. Wait for it to
+            # finish (or for it to never start), then the lock releases.
+            deadline = time.monotonic() + 5.0
+            while flag is None or (not flag.is_set() and time.monotonic() < deadline):
+                time.sleep(0.01)
+                with _lock_flags_lock:
+                    flag = _lock_acquired_flags.get(project_id)
+        else:
+            # Engine thread acquired the lock. Wait for it to release.
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                with _lock_flags_lock:
+                    flag = _lock_acquired_flags.get(project_id)
+                if flag is None:
+                    break
+                time.sleep(0.05)
 
         # Serialize inject threads per project
         inject_lock = proj_lock
@@ -1403,6 +1468,27 @@ def api_project_status(pid):
     })
 
 
+@app.route("/api/projects/<pid>/response", methods=["GET"])
+def api_project_response(pid):
+    """Return the current LLM response from current_response.txt."""
+    project, projects = get_project(pid)
+    if not project:
+        return jsonify({"error": "Project not found"}), 404
+
+    output_dir = project.get("output_dir", "")
+    if not output_dir:
+        output_dir = os.path.join(_AIB_INSTANCE, pid, "output")
+
+    response_file = os.path.join(output_dir, "current_response.txt")
+    if os.path.exists(response_file):
+        try:
+            with open(response_file, 'r', encoding='utf-8') as f:
+                return f.read()
+        except Exception as e:
+            return jsonify({"error": str(e)}), 500
+    return ""
+
+
 # --- View Page Route ---
 @app.route("/view/<project_id>", methods=["GET"])
 @app.route("/view/<project_id>/", methods=["GET"])
@@ -1427,10 +1513,15 @@ def api_delete_project(pid):
         if stop_event:
             stop_event.set()
 
-    # Release the project lock
-    proj_lock = _get_project_lock(pid)
-    if proj_lock.locked():
-        proj_lock.release()
+    # Wait for the engine thread to release its lock (if it acquired it).
+    # Do NOT try to release it ourselves — that causes double-release.
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        with _lock_flags_lock:
+            flag = _lock_acquired_flags.get(pid)
+        if flag is None:
+            break
+        time.sleep(0.05)
 
     delete_project_file(pid)
     return jsonify({"status": "deleted"})

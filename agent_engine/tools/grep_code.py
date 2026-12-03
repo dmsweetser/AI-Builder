@@ -10,6 +10,7 @@ from agent_engine.security import ensure_under_root
 from agent_engine.tools.grep_helpers import (
     build_grep_args,
     python_grep_impl,
+    _abbreviate_line,
     _IS_WINDOWS,
     _windows_findstr,
 )
@@ -41,11 +42,14 @@ class GrepCodeTool(BaseTool):
                 )
                 output = result.stdout.strip()
                 if output:
-                    lines = output.split('\n')[:50]
+                    raw_lines = output.split('\n')
+                    abbreviated = []
+                    for raw_line in raw_lines[:50]:
+                        abbreviated.append(_abbreviate_line(raw_line, max_visible=300))
                     return ToolResult(
                         True,
-                        '\n'.join(lines),
-                        summary=f"{min(len(lines), 50)} matches",
+                        '\n'.join(abbreviated),
+                        summary=f"{min(len(abbreviated), 50)} matches",
                     )
                 return ToolResult(True, "", summary="0 matches")
             except subprocess.TimeoutExpired:
