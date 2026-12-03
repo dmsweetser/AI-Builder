@@ -526,14 +526,29 @@
                 _viewPrevStepCount = count;
             }
 
-            // Stop polling for terminal states
-            if (statusData && statusData.status && statusData.status !== 'running' && statusData.status !== 'pending_approval' && statusData.status !== 'pending_user_input') {
-                if (statusData.status === 'completed' || statusData.status === 'error' || statusData.status === 'stopped') {
-                    if (_viewPollInterval) {
-                        clearInterval(_viewPollInterval);
-                        _viewPollInterval = null;
+            // Stop polling for terminal states — but only if the project is
+            // NOT currently in _running_engines (i.e., not actively running).
+            // After an inject, the status may briefly show "stopped" while the
+            // new engine thread starts up; the running check below catches that.
+            if (statusData && statusData.status) {
+                const terminalStates = ['completed', 'error', 'stopped'];
+                const isRunning = statusData.status === 'running' ||
+                    statusData.status === 'pending_approval' ||
+                    statusData.status === 'pending_user_input';
+                if (!isRunning && terminalStates.includes(statusData.status)) {
+                    // Double-check: is the project actually running per the backend?
+                    const resp = await fetch('/api/state');
+                    if (resp.ok) {
+                        const state = await resp.json();
+                        const actuallyRunning = state.running && state.running.some(function(r) { return r.project_id === _viewProjectId; });
+                        if (!actuallyRunning) {
+                            if (_viewPollInterval) {
+                                clearInterval(_viewPollInterval);
+                                _viewPollInterval = null;
+                            }
+                            return;
+                        }
                     }
-                    return;
                 }
             }
         }
