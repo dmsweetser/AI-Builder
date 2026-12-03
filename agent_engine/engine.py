@@ -52,16 +52,6 @@ def _trim_messages_to_context(messages: List[Dict[str, str]], system_prompt: str
     return trimmed
 
 
-def _write_status_file(output_dir: str, status_data: Dict[str, Any]) -> None:
-    """Legacy stub — no longer writes status.json.
-
-    All state is now managed by the JobStateRepository in memory.
-    File writes remain as a no-op stub for backward compatibility.
-    """
-    pass
-
-
-
 # ---------------------------------------------------------------------------
 # Runaway-token guard: if the LLM produces more than this many chars without
 # emitting a tool-call marker, the response is truncated and the engine will
@@ -83,6 +73,7 @@ class LLMClient:
         self._max_context_tokens = max_context_tokens
         self._max_output_tokens = max_output_tokens
         self._audit_dir = audit_dir
+        self.was_runaway = False
         self._stop_event = stop_event  # Optional: signal to abort mid-stream
         if self._audit_dir:
             os.makedirs(self._audit_dir, exist_ok=True)
@@ -196,15 +187,7 @@ class LLMClient:
         content = ""
         reasoning = ""
         call_start = time.time()
-        # Sentinel: -1 means "haven't started counting yet".
-        # This prevents the very first chunk (which can easily be >2000 chars
-        # in a single stream frame) from triggering the runaway guard.
-        _chars_since_marker = -1  # -1 = haven't started counting yet
-        # Separate counter for reasoning_content — reasoning is expected to be
-        # long (model's internal thinking) and should never trigger the runaway
-        # guard.  We track it independently so it can't bleed into the content
-        # counter.
-        _reasoning_chars = -1
+
         try:
             # Use http.client directly so we can set a socket timeout that
             # lets us check the stop event between network reads.
@@ -300,65 +283,15 @@ class LLMClient:
                                 # on the next iteration (the format reminder will be
                                 # re-sent).  Once [TOOL_START] is seen, stop counting
                                 # — the block will be caught by the [TOOL_END] early-cutoff above.
-                                if _RUNAWAY_CHAR_THRESHOLD > 0:
-                                    if '[TOOL_START]' in c:
-                                        # Tool call has started — stop the runaway
-                                        # counter; the block will be caught by the
-                                        # [TOOL_END] early-cutoff above.
-                                        _chars_since_marker = 0
-                                    elif _chars_since_marker == -1:
-                                        # First chunk without [TOOL_START] — begin
-                                        # counting.  Zero-length chunks are
-                                        # ignored so they never trigger the
-                                        # threshold.
-                                        if len(c) > 0:
-                                            _chars_since_marker = len(c)
-                                    elif _chars_since_marker == 0:
-                                        # First chunk after seeing [TOOL_START] —
-                                        # start counting toward the threshold again.
-                                        if len(c) > 0:
-                                            _chars_since_marker += len(c)
-                                            if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
-                                                logging.warning(
-                                                    f"Runaway response truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
-                                                    f"with no tool call start (step {step}). "
-                                                    f"Response length: {len(content)} chars."
-                                                )
-                                                content = content[:_RUNAWAY_CHAR_THRESHOLD]
-                                                break
-                                    else:
-                                        # Already counting toward threshold.
-                                        _chars_since_marker += len(c)
-                                        if _chars_since_marker > _RUNAWAY_CHAR_THRESHOLD:
-                                            logging.warning(
-                                                f"Runaway response truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
-                                                f"with no tool call start (step {step}). "
-                                                f"Response length: {len(content)} chars."
-                                            )
-                                            content = content[:_RUNAWAY_CHAR_THRESHOLD]
-                                            break
-                            # Reasoning content (thinking/chains-of-thought) is
-                            # tracked independently from the content runaway
-                            # counter so that long model thinking never triggers
-                            # a false-positive runaway warning.
-                            r = delta.get('reasoning_content')
-                            if r:
-                                if _RUNAWAY_CHAR_THRESHOLD > 0:
-                                    if '[TOOL_START]' in r:
-                                        _reasoning_chars = 0
-                                    elif _reasoning_chars == -1:
-                                        if len(r) > 0:
-                                            _reasoning_chars = len(r)
-                                    elif _reasoning_chars == 0:
-                                        if len(r) > 0:
-                                            _reasoning_chars += len(r)
-                                            if _reasoning_chars > _RUNAWAY_CHAR_THRESHOLD:
-                                                logging.warning(
-                                                    f"Runaway reasoning truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
-                                                    f"with no tool call start (step {step}). "
-                                                    f"Response length: {len(content)} chars. (reasoning only — content not affected)"
-                                                )
-                                                break
+                                if _RUNAWAY_CHAR_THRESHOLD > 0 and '[TOOL_START]' not in content and len(content) > _RUNAWAY_CHAR_THRESHOLD:
+                                    logging.warning(
+                                            f"Runaway response truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
+                                            f"with no tool call start (step {step}). "
+                                            f"Response length: {len(content)} chars."
+                                        )
+                                    self.was_runaway = True
+                                    content = content[:_RUNAWAY_CHAR_THRESHOLD]
+                                    break
                             # Collect reasoning as fallback (only when content is empty)
                             r = delta.get('reasoning_content')
                             if r:
@@ -1531,6 +1464,13 @@ class AgentEngine:
                             pass
                     llm_result = self.llm.call(self.messages, self.response_file, system_prompt=self.system_prompt, step=self.step_count)
                     response = llm_result["content"]
+                    # Persist the LLM response content in the step entry so
+                    # inject/continuation can reconstruct the full conversation
+                    # without depending on current_response.txt (which only
+                    # holds the latest response).
+                    llm_entry["result"]["content"] = response
+                    # Update the persisted step on disk with the response
+                    self._persist_step(self.step_count, llm_entry)
                     # Emit raw LLM request/response for live feed
                     if self._step_callback:
                         try:
@@ -1930,13 +1870,7 @@ class AgentEngine:
                     f"Response preview: {response}"
                 )
 
-                # Determine if this was a runaway truncation (response was
-                # cut short by the runaway guard) — in that case send a
-                # stronger, more specific reminder so the LLM knows it was
-                # cut off mid-stream and needs to restart with a tool call.
-                was_runaway = len(response) >= _RUNAWAY_CHAR_THRESHOLD
-
-                if was_runaway:
+                if self.was_runaway:
                     self.logger.info(
                         f"Runaway truncation detected (response >= {_RUNAWAY_CHAR_THRESHOLD} chars). "
                         f"Injecting runaway-specific format reminder."

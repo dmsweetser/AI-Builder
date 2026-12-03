@@ -1052,15 +1052,13 @@ def api_agent_inject():
                     step_error = step_result.get("error", "") if isinstance(step_result, dict) else ""
 
                     if step_tool == "llm_call":
-                        # LLM call step — the response is in current_response.txt
-                        resp_file = os.path.join(output_dir, "current_response.txt")
-                        llm_response = ""
-                        if os.path.exists(resp_file):
-                            try:
-                                with open(resp_file, 'r', encoding='utf-8') as rf:
-                                    llm_response = rf.read()
-                            except Exception:
-                                pass
+                        # LLM call step — the response is now persisted in the
+                        # step's result.content (written after the LLM call).
+                        # This avoids the old approach of reading
+                        # current_response.txt which only holds the latest
+                        # response and would duplicate the last response for
+                        # every llm_call step.
+                        llm_response = step_content
                         if llm_response:
                             reconstructed_messages.append({
                                 "role": "assistant",
