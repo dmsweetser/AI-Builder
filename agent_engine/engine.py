@@ -969,7 +969,7 @@ class AgentEngine:
         # won't extract them as tool calls because it expects the prefixed form
         # (e.g. [<prefix>_TOOL_NAME]\nlist_directory). This prevents the agent from
         # executing its own tool call syntax when reviewing/creating code.
-        self.instance_prefix = f"{int(time.time() * 1000000) % 100000000:08d}"
+        self.instance_prefix = project_config.get("id", "")
 
         # Use caller-provided output_dir (from UI) to ensure consistent
         # aib_instance/<pid>/output/ path for both agent_engine and legacy modes.
