@@ -513,12 +513,14 @@
             updateStatus(statusData ? statusData.status : null);
             _viewOutputDir = statusData ? (statusData.output_dir || _viewOutputDir) : _viewOutputDir;
 
-            // Render new steps
+            // Render new steps — clear the "no steps" placeholder if we now
+            // have actual steps so the UI doesn't show a stale message.
             if (count > _viewPrevStepCount) {
                 const container = document.getElementById('view-steps');
-                if (count < _viewPrevStepCount) {
+                // If we previously had zero steps (showing a placeholder),
+                // clear the container before rendering the new steps.
+                if (_viewPrevStepCount === 0 && count > 0) {
                     container.innerHTML = '';
-                    _viewPrevStepCount = 0;
                 }
                 for (let i = _viewPrevStepCount; i < count; i++) {
                     if (steps[i]) renderStep(steps[i]);

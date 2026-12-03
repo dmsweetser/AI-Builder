@@ -1929,35 +1929,76 @@ class AgentEngine:
                     f"No tool calls in response (step {self.step_count}). "
                     f"Response preview: {response}"
                 )
-                # Append the raw response as-is so the LLM can see its own output
-                self.messages.append({
-                    "role": "assistant",
-                    "content": response,
-                })
-                # Format reminder — tell the LLM how to call tools
-                # Use prefixed markers so the example matches what the agent expects
-                m_start = _marker(self.instance_prefix, "TOOL_START")
-                m_end = _marker(self.instance_prefix, "TOOL_END")
-                m_name = _marker(self.instance_prefix, "TOOL_NAME")
-                m_pname = _marker(self.instance_prefix, "PARAM_NAME")
-                m_pval = _marker(self.instance_prefix, "PARAM_VALUE")
-                self.messages.append({
-                    "role": "user",
-                    "content": (
-                        "Your response did not include a tool call. "
-                        "To take an action, you MUST output a tool call using this exact format:\n"
-                        f"{m_start}\n"
-                        f"{m_name}\n"
-                        "a relevant tool name\n"
-                        f"{m_pname}\n"
-                        "a relevant param name\n"
-                        f"{m_pval}\n"
-                        "a relevant param value\n"
-                        f"{m_end}\n"
-                        f"Each parameter needs its own {m_pname} and {m_pval} pair. "
-                        "Please use a tool call to continue."
-                    ),
-                })
+
+                # Determine if this was a runaway truncation (response was
+                # cut short by the runaway guard) — in that case send a
+                # stronger, more specific reminder so the LLM knows it was
+                # cut off mid-stream and needs to restart with a tool call.
+                was_runaway = len(response) >= _RUNAWAY_CHAR_THRESHOLD
+
+                if was_runaway:
+                    self.logger.info(
+                        f"Runaway truncation detected (response >= {_RUNAWAY_CHAR_THRESHOLD} chars). "
+                        f"Injecting runaway-specific format reminder."
+                    )
+                    # For runaway truncations: do NOT append the raw response
+                    # (it's a truncated mess that only confuses the LLM).
+                    # Instead, inject a clean reminder that tells the LLM it
+                    # was cut off and needs to start over with a tool call.
+                    m_start = _marker(self.instance_prefix, "TOOL_START")
+                    m_end = _marker(self.instance_prefix, "TOOL_END")
+                    m_name = _marker(self.instance_prefix, "TOOL_NAME")
+                    m_pname = _marker(self.instance_prefix, "PARAM_NAME")
+                    m_pval = _marker(self.instance_prefix, "PARAM_VALUE")
+                    self.messages.append({
+                        "role": "user",
+                        "content": (
+                            "Your previous response was cut off — you produced more than "
+                            f"{_RUNAWAY_CHAR_THRESHOLD} characters without emitting a tool call. "
+                            "The system truncated your response. Please restart with a concise "
+                            "tool call using this exact format:\n"
+                            f"{m_start}\n"
+                            f"{m_name}\n"
+                            "a relevant tool name\n"
+                            f"{m_pname}\n"
+                            "a relevant param name\n"
+                            f"{m_pval}\n"
+                            "a relevant param value\n"
+                            f"{m_end}\n"
+                            f"Each parameter needs its own {m_pname} and {m_pval} pair. "
+                            "Keep your response short and output ONLY the tool call."
+                        ),
+                    })
+                else:
+                    # Append the raw response as-is so the LLM can see its own output
+                    self.messages.append({
+                        "role": "assistant",
+                        "content": response,
+                    })
+                    # Format reminder — tell the LLM how to call tools
+                    # Use prefixed markers so the example matches what the agent expects
+                    m_start = _marker(self.instance_prefix, "TOOL_START")
+                    m_end = _marker(self.instance_prefix, "TOOL_END")
+                    m_name = _marker(self.instance_prefix, "TOOL_NAME")
+                    m_pname = _marker(self.instance_prefix, "PARAM_NAME")
+                    m_pval = _marker(self.instance_prefix, "PARAM_VALUE")
+                    self.messages.append({
+                        "role": "user",
+                        "content": (
+                            "Your response did not include a tool call. "
+                            "To take an action, you MUST output a tool call using this exact format:\n"
+                            f"{m_start}\n"
+                            f"{m_name}\n"
+                            "a relevant tool name\n"
+                            f"{m_pname}\n"
+                            "a relevant param name\n"
+                            f"{m_pval}\n"
+                            "a relevant param value\n"
+                            f"{m_end}\n"
+                            f"Each parameter needs its own {m_pname} and {m_pval} pair. "
+                            "Please use a tool call to continue."
+                        ),
+                    })
                 self.step_history.append({
                     "step": self.step_count,
                     "tool": "llm_response",

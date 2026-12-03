@@ -11,7 +11,105 @@
     <!-- Minecraft Loading Screen -->
     <div id="loading-screen">
         <div class="moose-container">
-            ADD A MOOSE HERE
+            <svg id="moose-svg" viewBox="0 0 200 220" width="180" height="200" xmlns="http://www.w3.org/2000/svg">
+                <!-- Antlers -->
+                <g id="antlers" stroke="#8B6914" stroke-width="4" stroke-linecap="round" fill="none">
+                    <!-- Left antler -->
+                    <path d="M72 55 L65 25 L50 10 M65 25 L72 15 M65 25 L55 35"/>
+                    <!-- Right antler -->
+                    <path d="M128 55 L135 25 L150 10 M135 25 L128 15 M135 25 L145 35"/>
+                </g>
+                <!-- Head -->
+                <ellipse cx="100" cy="65" rx="30" ry="25" fill="#6B4F10"/>
+                <!-- Snout -->
+                <ellipse cx="100" cy="75" rx="18" ry="12" fill="#8B6914"/>
+                <!-- Nose -->
+                <ellipse cx="100" cy="72" rx="6" ry="4" fill="#3A2A10"/>
+                <!-- Eyes -->
+                <circle cx="88" cy="58" r="4" fill="#1A1A2E"/>
+                <circle cx="112" cy="58" r="4" fill="#1A1A2E"/>
+                <circle cx="89" cy="56" r="1.5" fill="#FCDB05"/>
+                <circle cx="113" cy="56" r="1.5" fill="#FCDB05"/>
+                <!-- Ears -->
+                <ellipse cx="73" cy="52" rx="8" ry="12" fill="#6B4F10" transform="rotate(-20,73,52)"/>
+                <ellipse cx="127" cy="52" rx="8" ry="12" fill="#6B4F10" transform="rotate(20,127,52)"/>
+                <!-- Body -->
+                <ellipse cx="100" cy="120" rx="45" ry="50" fill="#6B4F10"/>
+                <!-- Belly -->
+                <ellipse cx="100" cy="130" rx="30" ry="35" fill="#8B6914"/>
+                <!-- Legs -->
+                <g fill="#6B4F10">
+                    <rect x="65" y="160" width="12" height="35" rx="6"/>
+                    <rect x="85" y="160" width="12" height="35" rx="6"/>
+                    <rect x="103" y="160" width="12" height="35" rx="6"/>
+                    <rect x="123" y="160" width="12" height="35" rx="6"/>
+                </g>
+                <!-- Hooves -->
+                <g fill="#3A2A10">
+                    <rect x="64" y="190" width="14" height="6" rx="3"/>
+                    <rect x="84" y="190" width="14" height="6" rx="3"/>
+                    <rect x="102" y="190" width="14" height="6" rx="3"/>
+                    <rect x="122" y="190" width="14" height="6" rx="3"/>
+                </g>
+                <!-- Tail -->
+                <ellipse cx="148" cy="100" rx="6" ry="10" fill="#8B6914"/>
+                <!-- Mane -->
+                <path d="M80 75 Q75 90 80 105 M120 75 Q125 90 120 105" stroke="#8B6914" stroke-width="3" fill="none" stroke-linecap="round"/>
+                <!-- Crown / Jewel -->
+                <g id="crown">
+                    <polygon points="90,42 95,32 100,40 105,32 110,42" fill="#FCDB05" stroke="#8B6914" stroke-width="2"/>
+                    <circle cx="95" cy="36" r="2" fill="#4AEDDF"/>
+                    <circle cx="100" cy="38" r="2" fill="#17DD62"/>
+                    <circle cx="105" cy="36" r="2" fill="#4AEDDF"/>
+                </g>
+                <!-- Sparkle particles -->
+                <g id="sparkles">
+                    <circle cx="55" cy="30" r="2" fill="#FCDB05" opacity="0.8">
+                        <animate attributeName="opacity" values="0.8;0.2;0.8" dur="1.5s" repeatCount="indefinite"/>
+                        <animate attributeName="cy" values="30;25;30" dur="1.5s" repeatCount="indefinite"/>
+                    </circle>
+                    <circle cx="145" cy="20" r="2" fill="#4AEDDF" opacity="0.8">
+                        <animate attributeName="opacity" values="0.2;0.8;0.2" dur="2s" repeatCount="indefinite"/>
+                        <animate attributeName="cy" values="20;15;20" dur="2s" repeatCount="indefinite"/>
+                    </circle>
+                    <circle cx="60" cy="80" r="1.5" fill="#17DD62" opacity="0.6">
+                        <animate attributeName="opacity" values="0.6;0.1;0.6" dur="1.8s" repeatCount="indefinite"/>
+                    </circle>
+                    <circle cx="140" cy="70" r="1.5" fill="#FCDB05" opacity="0.6">
+                        <animate attributeName="opacity" values="0.1;0.6;0.1" dur="2.2s" repeatCount="indefinite"/>
+                    </circle>
+                    <circle cx="100" cy="15" r="2.5" fill="#4AEDDF" opacity="0.7">
+                        <animate attributeName="opacity" values="0.7;0.2;0.7" dur="1.3s" repeatCount="indefinite"/>
+                        <animate attributeName="cy" values="15;10;15" dur="1.3s" repeatCount="indefinite"/>
+                    </circle>
+                </g>
+            </svg>
+            <!-- CSS animation for gentle bounce -->
+            <style>
+                #moose-svg {
+                    animation: moose-bounce 2s ease-in-out infinite;
+                    filter: drop-shadow(0 4px 8px rgba(0,0,0,0.5));
+                }
+                @keyframes moose-bounce {
+                    0%, 100% { transform: translateY(0); }
+                    50% { transform: translateY(-8px); }
+                }
+                #antlers {
+                    animation: antler-wiggle 3s ease-in-out infinite;
+                    transform-origin: 100px 55px;
+                }
+                @keyframes antler-wiggle {
+                    0%, 100% { transform: rotate(0deg); }
+                    25% { transform: rotate(-2deg); }
+                    75% { transform: rotate(2deg); }
+                }
+                .moose-container {
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    min-height: 200px;
+                }
+            </style>
         </div>
         <div class="loading-text">LOADING AI BUILDER...</div>
         <div class="loading-bar-container">

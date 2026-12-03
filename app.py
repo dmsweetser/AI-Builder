@@ -1574,6 +1574,10 @@ def view_project(project_id):
     project, _ = get_project(project_id)
     if not project:
         return jsonify({"error": "Project not found"}), 404
+    # Ensure output_dir is set (backward compat for old projects)
+    if not project.get("output_dir"):
+        project["output_dir"] = os.path.join(_AIB_INSTANCE, project_id, "output")
+        os.makedirs(project["output_dir"], exist_ok=True)
     return render_template("view.html")
 
 

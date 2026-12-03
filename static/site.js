@@ -234,13 +234,20 @@ function runProject(projectId) {
 }
 
 function _runProject(project) {
-    var rootDir = project.rootDirectory || '';
-    var instructions = project.instructions || '';
+    // Always read the latest values from the form fields so that
+    // unsaved edits (instructions, rootDirectory) are picked up even
+    // when the in-memory _uiState is stale.
+    var rootDir = document.getElementById('details-root-dir')?.value || project.rootDirectory || '';
+    var instructions = document.getElementById('details-instructions')?.value || project.instructions || '';
 
     if (!rootDir) { showNotification('Please set a root directory first.', 'info'); return; }
 
     var runBtn = document.getElementById('details-run-btn');
     if (runBtn) { runBtn.disabled = true; runBtn.innerHTML = '<span class="run-spinner"></span> RUNNING...'; }
+
+    // Persist the (possibly edited) project to disk before running so
+    // that the project file reflects what the engine will actually use.
+    var savePromise = saveProjectChanges();
 
     fetch('/api/projects/' + project.id + '/run', {
         method: 'POST',
