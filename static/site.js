@@ -245,32 +245,34 @@ function _runProject(project) {
     var runBtn = document.getElementById('details-run-btn');
     if (runBtn) { runBtn.disabled = true; runBtn.innerHTML = '<span class="run-spinner"></span> RUNNING...'; }
 
-    // Persist the (possibly edited) project to disk before running so
+    // Persist the (possibly edited) project to disk BEFORE running so
     // that the project file reflects what the engine will actually use.
-    var savePromise = saveProjectChanges();
-
-    fetch('/api/projects/' + project.id + '/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: project.id, rootDirectory: rootDir, instructions: instructions })
-    })
-    .then(function(response) {
-        if (!response.ok) throw new Error('Failed to start project run');
-        return response.json();
-    })
-    .then(function(data) {
-        if (data.error) throw new Error(data.error);
-        openViewInNewTab(project.id);
-        showNotification('Run started — VIEW opened.', 'success');
-        fetchState();
-    })
-    .catch(function(err) {
-        console.error('Project run error:', err);
-        showNotification('Failed to start run: ' + err.message, 'error');
-    })
-    .finally(function() {
-        if (runBtn) { runBtn.disabled = false; runBtn.innerHTML = 'RUN AI BUILDER'; }
-    });
+    // IMPORTANT: must wait for the save to complete before starting the run.
+    saveProjectChanges()
+        .then(function() {
+            return fetch('/api/projects/' + project.id + '/run', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ project_id: project.id, rootDirectory: rootDir, instructions: instructions })
+            });
+        })
+        .then(function(response) {
+            if (!response.ok) throw new Error('Failed to start project run');
+            return response.json();
+        })
+        .then(function(data) {
+            if (data.error) throw new Error(data.error);
+            openViewInNewTab(project.id);
+            showNotification('Run started — VIEW opened.', 'success');
+            fetchState();
+        })
+        .catch(function(err) {
+            console.error('Project run error:', err);
+            showNotification('Failed to start run: ' + err.message, 'error');
+        })
+        .finally(function() {
+            if (runBtn) { runBtn.disabled = false; runBtn.innerHTML = 'RUN AI BUILDER'; }
+        });
 }
 
 // Run a project directly from the project list
@@ -591,6 +593,31 @@ function sendChat() {
     if (imgPreview) { imgPreview.innerHTML = ''; imgPreview.style.display = 'none'; }
     var fileInput = document.getElementById('chat-image-input');
     if (fileInput) fileInput.value = '';
+    log.scrollTop = log.scrollHeight;
+
+    // Create a placeholder div for the AI's streaming response
+    var aiDiv = document.createElement('div');
+    aiDiv.className = 'chat-msg ai';
+    var aiHeader = document.createElement('div');
+    aiHeader.className = 'chat-msg-header';
+    var aiRole = document.createElement('span');
+    aiRole.className = 'chat-msg-role';
+    aiRole.textContent = 'AI';
+    aiHeader.appendChild(aiRole);
+    aiDiv.appendChild(aiHeader);
+    var aiBodyDiv = document.createElement('div');
+    aiBodyDiv.className = 'chat-msg-body';
+    var aiBodyHtml = '';
+    if (imageData) {
+        aiBodyHtml += '<div class="chat-image-preview"><img src="' + imageData + '" alt="attached image"/></div>';
+    }
+    aiBodyHtml += '<div class="chat-msg-text"></div>';
+    aiBodyDiv.innerHTML = aiBodyHtml;
+    var aiBodyWrapper = document.createElement('div');
+    aiBodyWrapper.style.position = 'relative';
+    aiBodyWrapper.appendChild(aiBodyDiv);
+    aiDiv.appendChild(aiBodyWrapper);
+    log.appendChild(aiDiv);
     log.scrollTop = log.scrollHeight;
 
     var payload = { content: content || '' };

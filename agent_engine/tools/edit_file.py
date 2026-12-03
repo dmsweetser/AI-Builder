@@ -33,6 +33,15 @@ class EditFileTool(BaseTool):
 
     def execute(self, params: Dict[str, str]) -> ToolResult:
         path = ensure_under_root(params["path"], self.root_dir)
+
+        # Validate required parameters — provide clear errors for the LLM
+        missing = []
+        for req in ("original_text", "new_text"):
+            if req not in params or not params[req]:
+                missing.append(req)
+        if missing:
+            return ToolResult(False, "", error=f"Missing required parameter(s): {', '.join(missing)}. The edit_file tool requires 'original_text' (the exact text to find and replace) and 'new_text' (the replacement text). Use read_file first to get the exact content of the file.")
+
         original = params["original_text"]
         new_text = params["new_text"]
 

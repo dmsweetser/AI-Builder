@@ -505,7 +505,7 @@ COMPLETION (CRITICAL - READ CAREFULLY):
 CRITICAL: You MUST take at least one tool call before using task_completed. You cannot complete the task without using tools.
 
 -RULES:
-- ALWAYS use read_file before edit_file. edit_file now uses line-range replacement: provide line_start and line_end (1-indexed) and a complete new_text to replace those lines. After editing, you MUST read back the affected area (with edge context) to verify the change.
+- ALWAYS use read_file before edit_file. edit_file requires original_text (the exact text to replace) and new_text (the replacement). After editing, you MUST read back the affected area (with edge context) to verify the change.
 - read_file is your default file reader — it includes size info (chars, lines, bytes) in its summary. If the file is large, its content may be truncated but the summary tells you the full size.
 - For large files, use read_file_range with a line_range parameter to read specific sections. Its summary includes the total line count so you always know the file's full size.
 - NEVER default to read_full_file — it bypasses all truncation and can overflow the context window. Only use it when you've checked read_file's summary and the full content is genuinely required.
