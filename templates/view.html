@@ -502,6 +502,12 @@
 
         // Poll for updates
         async function pollView() {
+
+            var loadingScreen = document.getElementById("loading-screen");
+            if (loadingScreen) {
+                loadingScreen.style.display = "none";
+            }
+
             const [stepsData, statusData] = await Promise.all([
                 fetchProjectSteps(),
                 fetchProjectStatus()
@@ -526,6 +532,13 @@
                     if (steps[i]) renderStep(steps[i]);
                 }
                 _viewPrevStepCount = count;
+            } else if (count === 0 && _viewPrevStepCount > 0) {
+                // Step count dropped to zero (e.g. project restarted / output
+                // archived).  Reset the tracker so the next batch of steps
+                // renders fresh instead of being silently ignored.
+                _viewPrevStepCount = 0;
+                const container = document.getElementById('view-steps');
+                container.innerHTML = '<div class="no-jobs-msg"><span class="big">⏳</span>No steps recorded yet.<br>Run the project to see results here.</div>';
             }
 
             // Stop polling for terminal states — but only if the project is
