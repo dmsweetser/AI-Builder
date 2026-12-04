@@ -1483,12 +1483,7 @@ def api_get_tool_status():
 # --- Routes: Project Steps & Status ---
 @app.route("/api/projects/<pid>/steps", methods=["GET"])
 def api_project_steps(pid):
-    """Get all persisted step files for a project, ordered by step number.
-
-    Deduplicates by step number: when the engine appends the same step
-    multiple times (e.g. after a crash or resume), only the last
-    occurrence is kept.
-    """
+    """Get all persisted step files for a project, ordered by step number."""
     project, projects = get_project(pid)
     if not project:
         return jsonify({"error": "Project not found"}), 404
@@ -1499,8 +1494,7 @@ def api_project_steps(pid):
 
     step_log = os.path.join(output_dir, "steps.jsonl")
     if os.path.exists(step_log):
-        # Read all lines, deduplicate by step number (keep last occurrence)
-        seen_steps = {}
+        steps = []
         with open(step_log, 'r', encoding='utf-8') as f:
             for line in f:
                 line = line.strip()
@@ -1509,16 +1503,9 @@ def api_project_steps(pid):
                         step_data = json.loads(line)
                         if "timestamp" not in step_data:
                             step_data["timestamp"] = time.time()
-                        step_num = step_data.get("step")
-                        if step_num is not None:
-                            seen_steps[step_num] = step_data
-                        else:
-                            # No step number — keep it as-is
-                            pass
+                        steps.append(step_data)
                     except json.JSONDecodeError:
                         pass
-        # Sort by step number and return
-        steps = [seen_steps[k] for k in sorted(seen_steps.keys())]
         return jsonify({"pid": pid, "steps": steps, "count": len(steps)})
 
     return jsonify({"pid": pid, "steps": [], "count": 0})
