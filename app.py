@@ -799,12 +799,12 @@ def api_auto_chat():
         return jsonify({"created": True, "id": chat_id})
     return jsonify({"created": False, "id": chats[-1]})
 
-@app.route('/favicon.ico')
+@app.route('/favicon.svg')
 def favicon():
     return send_from_directory(
         os.path.join(app.root_path, 'static'),
-        'favicon.ico',
-        mimetype='image/vnd.microsoft.icon'
+        'favicon.svg',
+        mimetype='image/svg+xml'
     )
 
 # --- Settings Routes ---
@@ -1001,14 +1001,19 @@ def api_agent_inject():
                     break
                 time.sleep(0.05)
 
-        # Serialize inject threads per project
+        # Serialize inject threads per project.
+        # The lock is acquired here to block concurrent injections, then
+        # immediately released — the _continue_engine thread acquires its
+        # own copy of the same RLock to serialize the actual engine run.
         inject_lock = proj_lock
-        if inject_lock:
-            inject_lock.acquire()
+        inject_lock.acquire()
+        inject_lock.release()
 
         def _continue_engine():
             engine_stop = threading.Event()
             try:
+                # Acquire the project lock so only one engine runs per project.
+                proj_lock.acquire()
                 os.makedirs(output_dir, exist_ok=True)
 
                 cont_config = dict(project_config)
@@ -1166,8 +1171,7 @@ def api_agent_inject():
             finally:
                 with _running_engines_lock:
                     _running_engines.pop(project_id, None)
-                if inject_lock and inject_lock.locked():
-                    inject_lock.release()
+                proj_lock.release()
 
         continue_thread = threading.Thread(target=_continue_engine, daemon=True)
         continue_thread.start()
@@ -1333,8 +1337,7 @@ def api_agent_inject():
         finally:
             with _running_engines_lock:
                 _running_engines.pop(project_id, None)
-            if proj_lock.locked():
-                proj_lock.release()
+            proj_lock.release()
 
     resume_thread = threading.Thread(target=_resume_engine, daemon=True)
     resume_thread.start()

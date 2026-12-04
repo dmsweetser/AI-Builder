@@ -45,7 +45,7 @@ def run_tests():
     track("Page title is AIB", "<title>AIB</title>" in html)
     track("Has styles.css link", 'href="/static/styles.css"' in html)
     track("Has site.js script", 'src="/static/site.js"' in html)
-    track("Has favicon", 'href="/static/favicon.ico"' in html)
+    track("Has favicon", 'href="/static/favicon.svg"' in html)
 
     # ---- 2. NAVIGATION TABS ----
     print("\n--- 2. NAVIGATION TABS ---")
@@ -141,7 +141,7 @@ def run_tests():
     # ---- 10. STATIC ASSETS ----
     print("\n--- 10. STATIC ASSETS ---")
 
-    for path in ["/static/styles.css", "/static/site.js", "/static/favicon.ico"]:
+    for path in ["/static/styles.css", "/static/site.js", "/static/favicon.svg"]:
         r = requests.get(f"{BASE}{path}")
         track(f"Static asset {path}", r.status_code == 200, f"status={r.status_code}")
 
@@ -329,8 +329,8 @@ def run_tests():
     track("POST /api/agent/permission", r.status_code == 200)
 
     # Favicon
-    r = requests.get(f"{BASE}/favicon.ico")
-    track("GET /favicon.ico", r.status_code == 200)
+    r = requests.get(f"{BASE}/favicon.svg")
+    track("GET /favicon.svg", r.status_code == 200)
 
     # ---- 14. ERROR HANDLING ----
     print("\n--- 14. ERROR HANDLING ---")

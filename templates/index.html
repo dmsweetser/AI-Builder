@@ -5,14 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AI Builder</title>
     <link rel="stylesheet" href="/static/styles.css">
-    <link rel="icon" href="/static/favicon.png" type="image/png">
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 </head>
 <body>
     <!-- Minecraft Loading Screen -->
     <div id="loading-screen">
-        <div class="moose-container">
-            <svg id="moose-svg" viewBox="0 0 200 220" width="180" height="200" xmlns="http://www.w3.org/2000/svg">
-                <!-- Side-profile bull moose facing right — wide palmate antlers -->
+        <div class="reindeer-container">
+            <svg id="reindeer-svg" viewBox="0 0 200 220" width="180" height="200" xmlns="http://www.w3.org/2000/svg">
+                <!-- Side-profile bull reindeer facing right — wide palmate antlers -->
                 <!-- Back legs -->
                 <g fill="#6B4F10">
                     <rect x="110" y="140" width="10" height="45" rx="5"/>
@@ -28,9 +28,6 @@
                 <ellipse cx="120" cy="115" rx="42" ry="40" fill="#6B4F10"/>
                 <!-- Belly highlight -->
                 <ellipse cx="125" cy="125" rx="28" ry="28" fill="#8B6914"/>
-
-                <!-- Shoulder hump (bull moose signature) -->
-                <ellipse cx="140" cy="85" rx="18" ry="16" fill="#8B6914" opacity="0.6"/>
 
                 <!-- Neck -->
                 <path d="M85 100 Q75 80 65 60 Q60 50 65 45 L75 45 Q80 55 85 70 Z" fill="#6B4F10"/>
@@ -60,21 +57,21 @@
                 <!-- Ear -->
                 <ellipse cx="72" cy="38" rx="7" ry="11" fill="#6B4F10" transform="rotate(-15,72,38)"/>
 
-                <!-- Antlers: wide palmate (flat, shovel-shaped) bull moose antlers -->
-                <g stroke="#8B6914" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none">
-                    <!-- Left antler (front, fully visible) — main beam + palmate branches -->
-                    <path d="M68 40 L62 15"/>  <!-- main beam up -->
-                    <path d="M62 15 L42 8"/>   <!-- top branch left (wide palmate) -->
-                    <path d="M62 15 L50 2"/>   <!-- top tine -->
-                    <path d="M62 15 L72 6"/>   <!-- top branch right (wide palmate) -->
-                    <path d="M65 25 L48 18"/>  <!-- mid branch left -->
-                    <path d="M65 25 L80 20"/>  <!-- mid branch right -->
-                    <path d="M67 33 L52 30"/>  <!-- lower branch left -->
-                    <!-- Right antler (behind head, partially visible) -->
-                    <path d="M74 42 L80 22 L92 14" stroke-dasharray="5,3" opacity="0.45"/>
+
+                <!-- Antlers (side view — one visible, one peeking behind) -->
+                <g stroke="#8B6914" stroke-width="4" stroke-linecap="round" fill="none">
+                    <!-- Main antler beam (visible) -->
+                    <path d="M68 40 L62 15 L50 5"/>
+                    <path d="M62 15 L70 8"/>
+                    <path d="M62 15 L55 28"/>
+                    <!-- Antler beam behind head (partially visible) -->
+                    <path d="M72 42 L78 20 L88 12" stroke-dasharray="4,3" opacity="0.5"/>
                 </g>
 
-                <!-- Dewlap (bell fold) -->
+                <!-- Mane / fur tuft -->
+                <path d="M78 60 Q72 75 78 90" stroke="#8B6914" stroke-width="3" fill="none" stroke-linecap="round"/>
+
+                <!-- Dewlap (bell) -->
                 <ellipse cx="58" cy="72" rx="10" ry="8" fill="#8B6914" opacity="0.7"/>
 
                 <!-- Tail -->
@@ -104,12 +101,12 @@
             </svg>
             <!-- CSS animation for gentle bounce -->
             <style>
-                #moose-svg {
-                    animation: moose-bounce 2s ease-in-out infinite;
+                #reindeer-svg {
+                    animation: reindeer-bounce 2s ease-in-out infinite;
                     filter: drop-shadow(0 4px 8px rgba(0,0,0,0.5));
                     transform: scaleX(-1);
                 }
-                @keyframes moose-bounce {
+                @keyframes reindeer-bounce {
                     0%, 100% { transform: translateY(0) scaleX(-1); }
                     50% { transform: translateY(-8px) scaleX(-1); }
                 }
@@ -122,7 +119,7 @@
                     25% { transform: rotate(-2deg); }
                     75% { transform: rotate(2deg); }
                 }
-                .moose-container {
+                .reindeer-container {
                     display: flex;
                     align-items: center;
                     justify-content: center;
