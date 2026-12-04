@@ -1174,10 +1174,10 @@ def api_agent_inject():
 
         return jsonify({"status": "injected", "continuation": True, "interrupted": True})
 
-    # Project is idle — start a fresh run with the injected instruction
-    # Archive previous output for isolation
-    _archive_output_dir(output_dir)
-
+    # Project is idle — resume from existing step history (do NOT archive).
+    # Archiving destroys the previous run's conversation context, forcing the
+    # agent to start over.  Instead we continue where the prior run left off
+    # by reconstructing the conversation from steps.jsonl.
     cont_config = dict(project_config)
     cont_config["instructions"] = instruction
     cont_config["output_dir"] = output_dir
@@ -1185,28 +1185,159 @@ def api_agent_inject():
     proj_lock = _get_project_lock(project_id)
     proj_lock.acquire()
 
-    try:
-        engine_stop = threading.Event()
-        with _running_engines_lock:
-            _running_engines[project_id] = {
-                "engine_stop": engine_stop,
-                "project_config": cont_config,
-                "output_dir": output_dir,
-            }
+    engine_stop = threading.Event()
+    with _running_engines_lock:
+        _running_engines[project_id] = {
+            "engine_stop": engine_stop,
+            "project_config": cont_config,
+            "output_dir": output_dir,
+        }
 
-        result = run_with_agent_engine(cont_config, output_dir=output_dir, stop_event=engine_stop)
-        project["status"] = result.get("status", "completed")
-        if project["status"] == "completed":
-            project["status"] = "idle"
-        save_project(project)
-    except Exception as e:
-        logging.error(f"Engine failed: {e}", exc_info=True)
-        project["status"] = "error"
-        save_project(project)
-    finally:
-        with _running_engines_lock:
-            _running_engines.pop(project_id, None)
-        proj_lock.release()
+    def _resume_engine():
+        try:
+            from agent_engine import AgentEngine
+            engine = AgentEngine(cont_config, output_dir=output_dir, stop_event=engine_stop)
+
+            # --- Preserve existing conversation history ---
+            # Read step history from the existing steps.jsonl so we
+            # reconstruct the real conversation instead of starting
+            # fresh.
+            step_log = os.path.join(output_dir, "steps.jsonl")
+            existing_steps = []
+            if os.path.exists(step_log):
+                try:
+                    with open(step_log, 'r', encoding='utf-8') as fh:
+                        for line in fh:
+                            line = line.strip()
+                            if line:
+                                try:
+                                    existing_steps.append(json.loads(line))
+                                except json.JSONDecodeError:
+                                    pass
+                except Exception:
+                    pass
+
+            # Rebuild conversation from existing steps.
+            # Start with the system prompt, then walk each step:
+            #   LLM response -> tool call -> tool result
+            reconstructed_messages = [engine.messages[0]]  # system prompt
+            step_count = len(existing_steps)
+
+            all_tool_names = engine.tools.tool_names()
+            for h in existing_steps:
+                step_num = h.get("step", 0)
+                step_tool = h.get("tool", "")
+                step_result = h.get("result", {})
+                step_params = h.get("params", {})
+                step_rationale = h.get("rationale", "")
+                step_content = step_result.get("content", "") if isinstance(step_result, dict) else ""
+                step_error = step_result.get("error", "") if isinstance(step_result, dict) else ""
+
+                if step_tool == "llm_call":
+                    # LLM call step — the response is now persisted in the
+                    # step's result.content (written after the LLM call).
+                    llm_response = step_content
+                    if llm_response:
+                        reconstructed_messages.append({
+                            "role": "assistant",
+                            "content": llm_response,
+                        })
+                    continue
+
+                if step_tool in all_tool_names:
+                    # Regular tool call — feed the result back as user message
+                    if step_error:
+                        result_display = f"Error: {step_error}"
+                    elif step_content:
+                        result_display = step_content
+                        if step_rationale:
+                            result_display = f"{step_rationale}\n\n{step_content}"
+                    else:
+                        result_display = "(no output)"
+
+                    reconstructed_messages.append({
+                        "role": "user",
+                        "content": f"[TOOL RESULT for {step_tool}]\n{result_display}\n[END TOOL RESULT]\n\nNow continue with your next action.",
+                    })
+
+            engine.step_history = existing_steps
+            engine.step_count = step_count
+
+            from agent_engine.engine import _marker as _eng_marker
+            m_start = _eng_marker(engine.instance_prefix, "TOOL_START")
+            m_end = _eng_marker(engine.instance_prefix, "TOOL_END")
+            m_name = _eng_marker(engine.instance_prefix, "TOOL_NAME")
+            m_pname = _eng_marker(engine.instance_prefix, "PARAM_NAME")
+            m_pval = _eng_marker(engine.instance_prefix, "PARAM_VALUE")
+            continuation_msg = (
+                f"[CONTINUATION] Your previous run completed. "
+                f"The user has new instructions for you. "
+                f"Please continue working on the project with these new instructions:\n\n"
+                f"{instruction}\n\n"
+                f"Review what was already done, then take the next appropriate action.\n\n"
+                f"TOOL FORMAT REMINDER\n"
+                f"=====================\n\n"
+                f"Your ENTIRE response must be EXACTLY ONE of the following:\n\n"
+                f"  OPTION 1 — A tool call:\n"
+                f"    {m_start}\n"
+                f"    {m_name}\n"
+                f"    <tool_name>\n"
+                f"    {m_pname}\n"
+                f"    <param_key_1>\n"
+                f"    {m_pval}\n"
+                f"    <param_value_1>\n"
+                f"    {m_pname}\n"
+                f"    <param_key_2>\n"
+                f"    {m_pval}\n"
+                f"    <param_value_2>\n"
+                f"    {m_end}\n\n"
+                f"  OPTION 2 — Signal completion:\n"
+                f"    Use the task_completed tool with a summary:\n"
+                f"    {m_start}\n"
+                f"    {m_name}\n"
+                f"    task_completed\n"
+                f"    {m_pname}\n"
+                f"    summary\n"
+                f"    {m_pval}\n"
+                f"    <your summary here>\n"
+                f"    {m_end}\n\n"
+                f"IMPORTANT RULES:\n"
+                f"  • Do NOT write any other text.\n"
+                f"  • Do NOT explain what you will do — just act.\n"
+                f"  • Make EXACTLY ONE tool call per response.\n"
+                f"  • If you include more than one {m_start}...{m_end} block,\n"
+                f"    only the FIRST one will be executed."
+            )
+            reconstructed_messages.append({
+                "role": "user",
+                "content": continuation_msg
+            })
+            engine.messages = reconstructed_messages
+
+            try:
+                result = engine.run()
+            finally:
+                engine.close()
+
+            # Update project status after continuation completes
+            project, _ = get_project(project_id)
+            if project:
+                project["status"] = result.get("status", "completed")
+                if project["status"] == "completed":
+                    project["status"] = "idle"
+                save_project(project)
+
+            logging.info(f"Engine continuation completed: {result.get('status', 'unknown')}")
+        except Exception as e:
+            logging.error(f"Engine continuation failed: {e}", exc_info=True)
+        finally:
+            with _running_engines_lock:
+                _running_engines.pop(project_id, None)
+            if proj_lock.locked():
+                proj_lock.release()
+
+    resume_thread = threading.Thread(target=_resume_engine, daemon=True)
+    resume_thread.start()
 
     return jsonify({"status": "injected", "continuation": True})
 

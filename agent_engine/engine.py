@@ -10,7 +10,7 @@ import subprocess
 import platform
 import sys
 import threading as _threading
-from typing import Any, Dict, List, Tuple, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from agent_engine.config import EngineConfig
 from agent_engine._paths import get_exe_dir
 from agent_engine.security import SecurityError, ToolError, EngineError
@@ -1267,6 +1267,57 @@ class AgentEngine:
 
         return result_holder[0]
 
+    def _build_tool_result_entry(self, tool_name: str, params: Dict, result: Any,
+                                  rationale: Optional[str] = None) -> Dict[str, Any]:
+        """Build a uniform step_entry dict from a tool execution result.
+
+        Every tool call — success or failure — gets a step_entry with a
+        consistent shape:
+            {
+                "step": <int>,
+                "tool": <str>,
+                "params": <dict>,
+                "result": {"success": <bool>, "content": <str>, "error": <str>},
+                "timestamp": <float>,
+                ("rationale": <str>)?
+            }
+
+        When result is None (interrupted) the entry is marked
+        success=False with an informative error.  When result is a
+        ToolResult its fields are used verbatim.
+        """
+        entry = {
+            "step": self.step_count,
+            "tool": tool_name,
+            "params": params,
+            "timestamp": time.time(),
+        }
+        if rationale:
+            entry["rationale"] = rationale
+
+        if result is None:
+            entry["result"] = {
+                "success": False,
+                "content": "",
+                "error": "Tool execution was interrupted",
+            }
+        elif isinstance(result, ToolResult):
+            entry["result"] = result.to_dict()
+            # Ensure the result always has the three canonical keys
+            # even if the tool returned a non-standard dict.
+            r = entry["result"]
+            r.setdefault("success", False)
+            r.setdefault("content", "")
+            r.setdefault("error", "")
+        else:
+            # Fallback: result is some other type (should not happen).
+            entry["result"] = {
+                "success": False,
+                "content": str(result),
+                "error": "Unexpected tool result type",
+            }
+        return entry
+
     def _persist_step(self, step_num: int, step_data: Dict[str, Any]) -> None:
         """Write a step record to steps.jsonl for logging/observability only.
 
@@ -1537,6 +1588,7 @@ class AgentEngine:
                     if tool_calls[0][0] == "task_completed":
                         # Extract summary from params
                         task_summary = tool_calls[0][1].get("summary", "Task completed.")
+                        rationale = tool_calls[0][2]
                         # Append cleaned response for history
                         if cleaned_response:
                             self.messages.append({
@@ -1545,14 +1597,6 @@ class AgentEngine:
                             })
                         # Log the tool call
                         self.logger.info(f"  Tool: {tool_calls[0][0]}({json.dumps(tool_calls[0][1])})")
-                        step_entry = {
-                            "step": self.step_count,
-                            "tool": "task_completed",
-                            "params": tool_calls[0][1],
-                            "timestamp": time.time(),
-                        }
-                        if tool_calls[0][2]:
-                            step_entry["rationale"] = tool_calls[0][2]
                         # Execute the tool (returns a ToolResult)
                         try:
                             if self._step_callback:
@@ -1565,10 +1609,15 @@ class AgentEngine:
                                 except Exception:
                                     pass
                             result = self.tools.execute("task_completed", tool_calls[0][1], self.root_dir, self.output_dir, set(self.project_config.get("disabled_tools", [])), job_id=self.job_id)
-                            result_dict = result.to_dict()
-                            step_entry["result"] = result_dict
+                            step_entry = self._build_tool_result_entry(
+                                "task_completed", tool_calls[0][1], result, rationale
+                            )
+                            result_dict = step_entry["result"]
                         except Exception as e:
-                            step_entry["result"] = ToolResult(False, "", error=str(e)).to_dict()
+                            step_entry = self._build_tool_result_entry(
+                                "task_completed", tool_calls[0][1], None, rationale
+                            )
+                            step_entry["result"]["error"] = str(e)
                             self.logger.error(f"task_completed execution error: {e}")
 
                         # Append tool result to messages for history
@@ -1639,14 +1688,13 @@ class AgentEngine:
                             set(self.project_config.get("disabled_tools", [])),
                             job_id=self.job_id,
                         )
+                        # Build a uniform step_entry regardless of outcome
+                        step_entry = self._build_tool_result_entry(
+                            tool_name, params, result, rationale
+                        )
                         # Check if tool was interrupted by stop/terminate signal
                         if result is None:
                             self.logger.warning(f"Tool '{tool_name}' was interrupted")
-                            step_entry["result"] = {
-                                "success": False,
-                                "content": "",
-                                "error": "Interrupted by user — new instruction received",
-                            }
                         else:
                             result_dict = result.to_dict()
 
@@ -1673,13 +1721,22 @@ class AgentEngine:
                                     )
                             step_entry["result"] = result_dict
                     except SecurityError as e:
-                        step_entry["result"] = ToolResult(False, "", error=f"SECURITY: {e}").to_dict()
+                        step_entry = self._build_tool_result_entry(
+                            tool_name, params, None, rationale
+                        )
+                        step_entry["result"]["error"] = f"SECURITY: {e}"
                         self.logger.warning(f"Security violation: {e}")
                     except ToolError as e:
-                        step_entry["result"] = ToolResult(False, "", error=str(e)).to_dict()
+                        step_entry = self._build_tool_result_entry(
+                            tool_name, params, None, rationale
+                        )
+                        step_entry["result"]["error"] = str(e)
                         self.logger.warning(f"Tool error: {e}")
                     except Exception as e:
-                        step_entry["result"] = ToolResult(False, "", error=f"Unexpected error: {e}").to_dict()
+                        step_entry = self._build_tool_result_entry(
+                            tool_name, params, None, rationale
+                        )
+                        step_entry["result"]["error"] = f"Unexpected error: {e}"
                         self.logger.error(f"Unexpected tool error: {e}")
 
                     # If create_tool was used, handle pending-approval flow
