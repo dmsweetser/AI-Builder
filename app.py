@@ -1187,7 +1187,6 @@ def api_agent_inject():
     cont_config["output_dir"] = output_dir
 
     proj_lock = _get_project_lock(project_id)
-    proj_lock.acquire()
 
     engine_stop = threading.Event()
     with _running_engines_lock:
@@ -1198,6 +1197,10 @@ def api_agent_inject():
         }
 
     def _resume_engine():
+        # Acquire the lock in THIS thread (not the HTTP thread) so that
+        # the same thread that acquires also releases it — RLock ownership
+        # is thread-specific in Python.
+        proj_lock.acquire()
         try:
             from agent_engine import AgentEngine
             engine = AgentEngine(cont_config, output_dir=output_dir, stop_event=engine_stop)
