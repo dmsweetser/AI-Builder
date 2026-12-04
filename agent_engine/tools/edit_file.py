@@ -117,6 +117,9 @@ class EditFileTool(BaseTool):
                 match = pattern.search(content)
                 if match:
                     new_content = content[:match.start()] + new_text + content[match.end():]
+                    # Verify the edit actually changed the file
+                    if new_content == content:
+                        return None  # no-op
                     return self._write_and_verify(path, new_content, path,
                                                   original_text=original, file_content=content)
         return None
@@ -161,6 +164,9 @@ class EditFileTool(BaseTool):
                 match = pattern.search(content)
                 if match:
                     new_content = content[:match.start()] + new_text + content[match.end():]
+                    # Verify the edit actually changed the file
+                    if new_content == content:
+                        return None  # no-op
                     return self._write_and_verify(path, new_content, path,
                                                   original_text=original, file_content=content)
         return None
@@ -193,6 +199,9 @@ class EditFileTool(BaseTool):
                     end += len(content_lines[k]) + 1
 
                 new_content = content[:start] + new_text + content[end:]
+                # Verify the edit actually changed the file
+                if new_content == content:
+                    return None  # no-op
                 return self._write_and_verify(path, new_content, path,
                                               original_text=original, file_content=content)
         return None
@@ -207,7 +216,7 @@ class EditFileTool(BaseTool):
             return None
 
         best_match = None
-        best_score = 0.5  # threshold
+        best_score = 0.7  # raised from 0.5 to avoid false positives
 
         for i in range(len(content_lines) - len(orig_lines) + 1):
             score = 0.0
@@ -240,6 +249,9 @@ class EditFileTool(BaseTool):
                 end += len(content_lines[k]) + 1
 
             new_content = content[:start] + new_text + content[end:]
+            # Verify the edit actually changed the file before returning success
+            if new_content == content:
+                return None  # no-op — don't write
             return self._write_and_verify(path, new_content, path,
                                           original_text=original, file_content=content)
 

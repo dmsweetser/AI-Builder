@@ -568,15 +568,14 @@
             }
         }
 
-        // Refresh the view
+        // Refresh the view — lightweight: only fetch and render new steps
         function viewRefresh() {
             const btn = document.getElementById('view-refresh-btn');
             btn.textContent = '⟳';
             btn.disabled = true;
 
-            const container = document.getElementById('view-steps');
-            container.innerHTML = '<div class="no-jobs-msg">⟳ Refreshing...</div>';
-            _viewPrevStepCount = 0;
+            const prevCount = _viewPrevStepCount;
+            _viewPrevStepCount = 0;  // Reset so pollView picks up everything new
 
             resolveProjectName().then(function (projectName) {
                 document.getElementById('view-title').textContent = 'Project: ' + projectName;
@@ -591,10 +590,13 @@
                     }
 
                     if (count === 0) {
+                        const container = document.getElementById('view-steps');
                         container.innerHTML = '<div class="no-jobs-msg"><span class="big">⏳</span>No steps recorded yet.<br>Run the project to see results here.</div>';
+                        _viewPrevStepCount = 0;
                     } else {
-                        container.innerHTML = '';
-                        for (let i = 0; i < count; i++) {
+                        // Only render steps from the previous count onwards
+                        // This keeps refresh lightweight — no need to re-render existing steps
+                        for (let i = prevCount; i < count; i++) {
                             if (steps[i]) renderStep(steps[i]);
                         }
                         _viewPrevStepCount = count;
@@ -702,7 +704,7 @@
                 return '';
             })();
 
-            // Initial load
+            // Initial load — use the same incremental path as pollView
             const stepsData = await fetchProjectSteps();
             const statusData = await fetchProjectStatus();
 
@@ -714,10 +716,11 @@
                 _viewOutputDir = statusData.output_dir || _viewOutputDir;
             }
 
+            // If we have zero steps, show placeholder
             if (count === 0) {
                 container.innerHTML = '<div class="no-jobs-msg"><span class="big">⏳</span>No steps recorded yet.<br>Run the project to see results here.</div>';
             } else {
-                container.innerHTML = '';
+                // Render all initial steps (no previous count to skip)
                 for (let i = 0; i < count; i++) {
                     if (steps[i]) renderStep(steps[i]);
                 }
