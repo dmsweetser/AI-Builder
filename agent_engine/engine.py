@@ -275,7 +275,7 @@ class LLMClient:
                                 # Early cutoff: if a complete tool call block is present,
                                 # stop reading the stream — the model has finished its
                                 # response and will be stopped by the `stop` parameter.
-                                if '[TOOL_START]' in content and '[TOOL_END]' in content:
+                                if 'TOOL_START]' in content and 'TOOL_END]' in content:
                                     break
                                 # Runaway guard: watch for the START of a tool call.
                                 # If the model produces more than the threshold without
@@ -283,7 +283,7 @@ class LLMClient:
                                 # on the next iteration (the format reminder will be
                                 # re-sent).  Once [TOOL_START] is seen, stop counting
                                 # — the block will be caught by the [TOOL_END] early-cutoff above.
-                                if _RUNAWAY_CHAR_THRESHOLD > 0 and '[TOOL_START]' not in content and len(content) > _RUNAWAY_CHAR_THRESHOLD:
+                                if _RUNAWAY_CHAR_THRESHOLD > 0 and 'TOOL_START]' not in content and len(content) > _RUNAWAY_CHAR_THRESHOLD:
                                     logging.warning(
                                             f"Runaway response truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
                                             f"with no tool call start (step {step}). "
