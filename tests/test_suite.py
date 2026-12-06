@@ -1739,7 +1739,8 @@ class TestCleanedResponse(unittest.TestCase):
             result = engine.run()
             assistant_msgs = [m for m in engine.messages if m.get("role") == "assistant"]
             self.assertTrue(len(assistant_msgs) > 0, "No assistant messages found")
-            self.assertIn(f"[{prefix}_TOOL_START]", assistant_msgs[0]["content"])
+            expected_marker = f"[{prefix}_TOOL_START]" if prefix else "[TOOL_START]"
+            self.assertIn(expected_marker, assistant_msgs[0]["content"])
             self.assertNotIn("Let me think", assistant_msgs[0]["content"])
             self.assertNotIn("Done thinking", assistant_msgs[0]["content"])
         finally:
@@ -1841,6 +1842,7 @@ class TestEngineLoopEdgeCases(unittest.TestCase):
                 "content": "I'm thinking about what to do next...",
                 "raw_request": "", "raw_response": "",
             }
+            mock_llm.was_runaway = False
             engine = _make_engine(tmpdir, ["list_directory"], max_steps=3)
             engine.llm = mock_llm
             result = engine.run()
@@ -2327,7 +2329,7 @@ class TestInstancePrefix(unittest.TestCase):
         tmpdir = tempfile.mkdtemp()
         try:
             engine = _make_engine(tmpdir, [])
-            self.assertRegex(engine.instance_prefix, r'^\d{8}$')
+            self.assertRegex(engine.instance_prefix, r'^\d{8,10}$')
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 

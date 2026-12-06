@@ -29,10 +29,12 @@ def get_job_state_repo() -> JobStateRepository:
     return _job_state_repo
 
 
-def run_with_stop_event(project_config, output_dir=None, step_callback=None, stop_event=None):
+def run_with_stop_event(project_config, output_dir=None, step_callback=None,
+                        stop_event=None, terminated_event=None):
     """Run the agentic engine with an optional stop event for interruption."""
     engine = AgentEngine(project_config, output_dir=output_dir,
-                         step_callback=step_callback, stop_event=stop_event)
+                         step_callback=step_callback, stop_event=stop_event,
+                         terminated=terminated_event)
     try:
         return engine.run()
     finally:

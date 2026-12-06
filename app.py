@@ -476,14 +476,23 @@ def _run_engine_for_project(project_config: Dict[str, Any], output_dir: str):
 
     try:
         engine_stop = threading.Event()
+        # Shared terminated event: set by inject handler to immediately
+        # interrupt a running engine (even if blocked in the LLM HTTP
+        # request phase). Stored in _running_engines so the inject
+        # handler can access and set it.
+        terminated_event = threading.Event()
         with _running_engines_lock:
             _running_engines[pid] = {
                 "engine_stop": engine_stop,
+                "terminated": terminated_event,
                 "project_config": project_config,
                 "output_dir": output_dir,
             }
 
-        result = run_with_agent_engine(project_config, output_dir=output_dir, stop_event=engine_stop)
+        result = run_with_agent_engine(
+            project_config, output_dir=output_dir,
+            stop_event=engine_stop, terminated_event=terminated_event,
+        )
 
         # Update project state
         project, _ = get_project(pid)
@@ -506,7 +515,8 @@ def _run_engine_for_project(project_config: Dict[str, Any], output_dir: str):
             _lock_acquired_flags.pop(pid, None)
 
 
-def run_with_agent_engine(project_config: Dict[str, Any], output_dir: str = None, stop_event=None) -> Dict[str, Any]:
+def run_with_agent_engine(project_config: Dict[str, Any], output_dir: str = None,
+                          stop_event=None, terminated_event=None) -> Dict[str, Any]:
     """Run the multi-step agentic engine (delegates to agent_engine)."""
 
     if "job_id" not in project_config:
@@ -526,7 +536,10 @@ def run_with_agent_engine(project_config: Dict[str, Any], output_dir: str = None
         f.write(project_config.get("instructions", ""))
 
     from agent_engine import run_with_stop_event as _agent_run_int
-    return _agent_run_int(project_config, output_dir=output_dir, stop_event=stop_event)
+    return _agent_run_int(
+        project_config, output_dir=output_dir, stop_event=stop_event,
+        terminated_event=terminated_event,
+    )
 
 
 def _archive_output_dir(output_dir: str) -> None:
@@ -969,13 +982,18 @@ def api_agent_inject():
 
     if is_running:
         # Project is running — interrupt it and start a continuation
-        # Signal the running engine to stop
+        # Use the shared terminated event stored in _running_engines so
+        # the old engine can be interrupted immediately (even while blocked
+        # in the LLM client's HTTP request phase).
         with _running_engines_lock:
             engine_info = _running_engines.get(project_id)
             if engine_info:
                 stop_event = engine_info.get("engine_stop")
+                terminated = engine_info.get("terminated")
                 if stop_event:
                     stop_event.set()
+                if terminated:
+                    terminated.set()
 
         # Release the project lock so the new engine can start.
         # Use RLock semantics: only release if we know the lock hasn't been
@@ -1008,6 +1026,12 @@ def api_agent_inject():
         inject_lock = proj_lock
         inject_lock.acquire()
         inject_lock.release()
+
+        # Clear the terminated event so future injects can still interrupt.
+        with _running_engines_lock:
+            ei = _running_engines.get(project_id)
+            if ei and ei.get("terminated"):
+                ei["terminated"].clear()
 
         def _continue_engine():
             engine_stop = threading.Event()

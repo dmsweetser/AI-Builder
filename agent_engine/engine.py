@@ -68,13 +68,15 @@ class LLMClient:
     MAX_CALL_TIME = 7200  # seconds - hard timeout per LLM call
 
     def __init__(self, max_context_tokens: int = 0, max_output_tokens: int = 0,
-                 audit_dir: Optional[str] = None, stop_event=None):
+                 audit_dir: Optional[str] = None, stop_event=None,
+                 terminated_event=None):
         self._prompt_file_counter = 0
         self._max_context_tokens = max_context_tokens
         self._max_output_tokens = max_output_tokens
         self._audit_dir = audit_dir
         self.was_runaway = False
         self._stop_event = stop_event  # Optional: signal to abort mid-stream
+        self._terminated_event = terminated_event  # Optional: stronger abort signal
         if self._audit_dir:
             os.makedirs(self._audit_dir, exist_ok=True)
 
@@ -108,6 +110,14 @@ class LLMClient:
                     jitter = delay * (0.5 + 0.5 * _random.random())
                     _time.sleep(jitter)
         raise EngineError(f"LLM call failed after {self.MAX_RETRIES} attempts: {last_err}")
+
+    def is_aborted(self) -> bool:
+        """Check if the LLM call should be aborted (stop or terminated signal)."""
+        if self._stop_event and self._stop_event.is_set():
+            return True
+        if hasattr(self, '_terminated_event') and self._terminated_event and self._terminated_event.is_set():
+            return True
+        return False
 
     def _call_custom_endpoint(self, messages: List[Dict[str, str]],
                               response_file: Optional[str], system_prompt: str,
@@ -230,12 +240,11 @@ class LLMClient:
             with conn.getresponse() as response:
                 buf = ""
                 while True:
-                    # Check for user-initiated stop signal at a regular interval
+                    # Check for user-initiated stop/terminate signal at a regular interval
                     now = time.time()
-                    if (self._stop_event and self._stop_event.is_set() or
-                            now - call_start > self.MAX_CALL_TIME):
-                        if self._stop_event and self._stop_event.is_set():
-                            logging.info("Stop event set during LLM streaming — aborting.")
+                    if self.is_aborted() or now - call_start > self.MAX_CALL_TIME:
+                        if self.is_aborted():
+                            logging.info("Stop/terminate event set during LLM streaming — aborting.")
                         elif now - call_start > self.MAX_CALL_TIME:
                             logging.warning(
                                 f"LLM call timed out after {self.MAX_CALL_TIME}s "
@@ -495,6 +504,16 @@ PARAMETER FORMAT (tag-based, NO EXCEPTIONS):
 - Do NOT write any reasoning, thinking, or explanation text.
 - Do NOT write "I will..." or "Let me..." or any natural language.
 - Do NOT explain what you are about to do - just DO it with a tool call.
+
+CRITICAL PARAMETER RULES:
+- EVERY parameter MUST have its own {m_pname} tag AND its own {m_pval} tag.
+- NEVER put a parameter value inside a {m_pname} block.
+- NEVER omit the {m_pval} tag after a {m_pname} tag.
+- The pattern is ALWAYS: {m_pname} -> key on next line -> {m_pval} -> value on next line(s).
+- Each {m_pname} tag is followed ONLY by the parameter key (one line).
+- Each {m_pval} tag is followed ONLY by the parameter value (can be multiple lines).
+- NEVER include the parameter key inside the {m_pval} block.
+- NEVER include the parameter value inside the {m_pname} block.
 
 The EXACT format for a tool call is:
 
@@ -793,7 +812,20 @@ def _parse_params(params_block: str, pname_marker: str = "[PARAM_NAME]",
         if key:  # Skip empty keys
             params[key] = value
 
-    return params if params else None
+    # Fallback: if we got a key that contains newlines (meaning the LLM
+    # may have placed the value inside the {m_pname} block), try to
+    # recover by splitting on the first newline and treating the rest
+    # as the value. This handles the common LLM quirk where the
+    # [PARAM_VALUE] tag is omitted.
+    recovered = {}
+    for k, v in params.items():
+        if '\n' in k and not v:
+            parts = k.split('\n', 1)
+            recovered[parts[0].strip()] = parts[1].strip() if len(parts) > 1 else ''
+        else:
+            recovered[k] = v
+
+    return recovered if recovered else None
 
 
 def is_done(response: str, prefix: str = "") -> Tuple[bool, str]:
@@ -970,6 +1002,9 @@ class AgentEngine:
         # (e.g. [<prefix>_TOOL_NAME]\nlist_directory). This prevents the agent from
         # executing its own tool call syntax when reviewing/creating code.
         self.instance_prefix = project_config.get("id", "")
+        # Generate a default epoch-based prefix if none was provided
+        if not self.instance_prefix:
+            self.instance_prefix = f"{int(time.time()):08d}"
 
         # Use caller-provided output_dir (from UI) to ensure consistent
         # aib_instance/<pid>/output/ path for both agent_engine and legacy modes.
@@ -1018,12 +1053,6 @@ class AgentEngine:
         self.max_tool_result_length = EngineConfig.get_max_tool_result_length()
         # Set up LLM audit directory for per-step request/response logging
         self.audit_dir = os.path.join(self.output_dir, "llm_audit")
-        self.llm = LLMClient(
-            max_context_tokens=self.max_context_tokens,
-            max_output_tokens=self.max_output_tokens,
-            audit_dir=self.audit_dir,
-            stop_event=stop_event,
-        )
 
         # Conversation history
         self.messages: List[Dict[str, str]] = []
@@ -1075,6 +1104,16 @@ class AgentEngine:
             job_id=self.job_id,
             project_id=project_config.get("id", ""),
             output_dir=self.output_dir,
+        )
+
+        # Pass the terminated event to the LLM client so it can be interrupted
+        # even while blocked in the HTTP request phase.
+        self.llm = LLMClient(
+            max_context_tokens=self.max_context_tokens,
+            max_output_tokens=self.max_output_tokens,
+            audit_dir=self.audit_dir,
+            stop_event=stop_event,
+            terminated_event=terminated,
         )
 
     def reload_approved_tools(self):
@@ -1370,9 +1409,11 @@ class AgentEngine:
             # Main loop
             final_summary = ""
             while self.step_count < self.max_steps or self._continue_requested:
-                # Check if the user requested a stop
-                if self._stop_event and self._stop_event.is_set():
-                    self.logger.info("Engine stop requested by user.")
+                # Check for termination signal FIRST — this is set by the inject
+                # handler to immediately interrupt a running engine. It takes
+                # precedence over _stop_event because it's a stronger signal.
+                if self._terminated and self._terminated.is_set():
+                    self.logger.info("Engine terminated by inject — stopping.")
                     self._update_status("stopped")
                     return {
                         "status": "stopped",
@@ -1381,10 +1422,9 @@ class AgentEngine:
                         "max_steps": self.max_steps,
                         "step_history": self.step_history,
                     }
-                # Check for termination signal (set by inject to interrupt
-                # a running engine mid-execution).
-                if self._terminated and self._terminated.is_set():
-                    self.logger.info("Engine terminated by inject — stopping.")
+                # Check if the user requested a stop
+                if self._stop_event and self._stop_event.is_set():
+                    self.logger.info("Engine stop requested by user.")
                     self._update_status("stopped")
                     return {
                         "status": "stopped",
