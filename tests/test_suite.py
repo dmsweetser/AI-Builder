@@ -81,8 +81,8 @@ class TestParserEdgeCases(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_write_file\n"
-            "[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\nconfig.yaml\n"
-            "[test1234_PARAM_NAME]\ncontent\n[test1234_PARAM_VALUE]\n--value with colons: in middle\n"
+            "[test1234_PARAM]\npath\nconfig.yaml\n"
+            "[test1234_PARAM]\ncontent\n--value with colons: in middle\n"
             "[test1234_TOOL_END]"
         )
         calls = parse_tool_calls(response, "test1234")
@@ -93,7 +93,7 @@ class TestParserEdgeCases(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_list_directory\n"
-            "[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\n.\n"
+            "[test1234_PARAM]\npath\n.\n"
             "[test1234_TOOL_END]"
         )
         calls = parse_tool_calls(response, "test1234")
@@ -105,7 +105,7 @@ class TestParserEdgeCases(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_my-tool\n"
-            "[test1234_PARAM_NAME]\nparam\n[test1234_PARAM_VALUE]\nvalue\n"
+            "[test1234_PARAM]\nparam\nvalue\n"
             "[test1234_TOOL_END]"
         )
         calls = parse_tool_calls(response, "test1234")
@@ -115,7 +115,7 @@ class TestParserEdgeCases(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_my_tool\n"
-            "[test1234_PARAM_NAME]\nparam\n[test1234_PARAM_VALUE]\nvalue\n"
+            "[test1234_PARAM]\nparam\nvalue\n"
             "[test1234_TOOL_END]"
         )
         calls = parse_tool_calls(response, "test1234")
@@ -125,8 +125,8 @@ class TestParserEdgeCases(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_write_file\n"
-            "[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\nsrc/app.py\n"
-            "[test1234_PARAM_NAME]\ncontent\n[test1234_PARAM_VALUE]\ndef hello():\n    print(\"hello\")\n\n"
+            "[test1234_PARAM]\npath\nsrc/app.py\n"
+            "[test1234_PARAM]\ncontent\ndef hello():\n    print(\"hello\")\n\n"
             "if __name__ == \"__main__\":\n    hello()\n[test1234_TOOL_END]"
         )
         calls = parse_tool_calls(response, "test1234")
@@ -139,16 +139,16 @@ class TestParserEdgeCases(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_list_directory\n"
-            "[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\nsrc\n"
-            "[test1234_PARAM_NAME]\nmax_depth\n[test1234_PARAM_VALUE]\n2\n[test1234_TOOL_END]"
+            "[test1234_PARAM]\npath\nsrc\n"
+            "[test1234_PARAM]\nmax_depth\n2\n[test1234_TOOL_END]"
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_read_file\n"
-            "[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\nsrc/main.py\n"
-            "[test1234_PARAM_NAME]\nstart_line\n[test1234_PARAM_VALUE]\n1\n"
-            "[test1234_PARAM_NAME]\nend_line\n[test1234_PARAM_VALUE]\n10\n[test1234_TOOL_END]"
+            "[test1234_PARAM]\npath\nsrc/main.py\n"
+            "[test1234_PARAM]\nstart_line\n1\n"
+            "[test1234_PARAM]\nend_line\n10\n[test1234_TOOL_END]"
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_check_syntax\n"
-            "[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\nsrc/main.py\n[test1234_TOOL_END]"
+            "[test1234_PARAM]\npath\nsrc/main.py\n[test1234_TOOL_END]"
         )
         calls = parse_tool_calls(response, "test1234")
         self.assertEqual(len(calls), 3)
@@ -170,7 +170,7 @@ class TestParserEdgeCases(unittest.TestCase):
         self.assertEqual(calls[0][1], {})
 
     def test_tool_call_with_missing_param_name(self):
-        response = "[test1234_TOOL_START]\n[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\n.\n[test1234_TOOL_END]"
+        response = "[test1234_TOOL_START]\n[test1234_PARAM]\npath\n.\n[test1234_TOOL_END]"
         calls = parse_tool_calls(response, "test1234")
         self.assertEqual(calls, [])
 
@@ -178,7 +178,7 @@ class TestParserEdgeCases(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_write_file\n"
-            "[test1234_PARAM_NAME]\ncontent\n[test1234_PARAM_VALUE]\nHello 世界 🌍\n[test1234_TOOL_END]"
+            "[test1234_PARAM]\ncontent\nHello 世界 🌍\n[test1234_TOOL_END]"
         )
         calls = parse_tool_calls(response, "test1234")
         self.assertEqual(len(calls), 1)
@@ -188,7 +188,7 @@ class TestParserEdgeCases(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_list_directory\n"
-            "[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\n.\n[test1234_PARAM_END]"
+            "[test1234_PARAM]\npath\n.\n[test1234_PARAM_END]"
         )
         calls = parse_tool_calls(response, "test1234")
         self.assertEqual(len(calls), 1)
@@ -198,8 +198,8 @@ class TestParserEdgeCases(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_write_file\n"
-            "[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\nmain.py\n"
-            "[test1234_PARAM_NAME]\ncontent\n[test1234_PARAM_VALUE]\nhello\n"
+            "[test1234_PARAM]\npath\nmain.py\n"
+            "[test1234_PARAM]\ncontent\nhello\n"
             "[test1234_RATIONALE]\nWriting the main file.\n[test1234_TOOL_END]"
         )
         calls = parse_tool_calls(response, "test1234")
@@ -213,18 +213,16 @@ class TestParserEdgeCases(unittest.TestCase):
 [test1234_TOOL_START]
 [test1234_TOOL_NAME]
 test1234_write_file
-[test1234_PARAM_NAME]
+[test1234_PARAM]
 path
-[test1234_PARAM_VALUE]
 src/main.py
 [test1234_TOOL_END]
 ```
 [test1234_TOOL_START]
 [test1234_TOOL_NAME]
 test1234_list_directory
-[test1234_PARAM_NAME]
+[test1234_PARAM]
 path
-[test1234_PARAM_VALUE]
 .
 [test1234_TOOL_END]
 """
@@ -248,9 +246,9 @@ path
             "[test1234_TOOL_START]\n"
             "[test1234_TOOL_NAME]\n"
             "test1234_list_directory\n"
-            "[test1234_PARAM_NAME]\n"
+            "[test1234_PARAM]\n"
             "path\n"
-            "[test1234_PARAM_VALUE]\n"
+            ""
             ".\n"
             "[test1234_TOOL_END]"
         )
@@ -275,7 +273,7 @@ class TestIsDoneTaskCompleted(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_task_completed\n"
-            "[test1234_PARAM_NAME]\nsummary\n[test1234_PARAM_VALUE]\nAdded divide function with error handling\n[test1234_TOOL_END]"
+            "[test1234_PARAM]\nsummary\nAdded divide function with error handling\n[test1234_TOOL_END]"
         )
         done, summary = is_done(response, "test1234")
         self.assertTrue(done)
@@ -285,7 +283,7 @@ class TestIsDoneTaskCompleted(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_task_completed\n"
-            "[test1234_PARAM_NAME]\nsummary\n[test1234_PARAM_VALUE]\nStep 1: Added divide function\n"
+            "[test1234_PARAM]\nsummary\nStep 1: Added divide function\n"
             "Step 2: Added error handling\nStep 3: Verified with check_syntax\n[test1234_TOOL_END]"
         )
         done, summary = is_done(response, "test1234")
@@ -297,7 +295,7 @@ class TestIsDoneTaskCompleted(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_read_file\n"
-            "[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\nsrc/main.py\n[test1234_TOOL_END]"
+            "[test1234_PARAM]\npath\nsrc/main.py\n[test1234_TOOL_END]"
         )
         done, summary = is_done(response, "test1234")
         self.assertFalse(done)
@@ -317,7 +315,7 @@ class TestIsDoneTaskCompleted(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "  test1234_task_completed  \n"
-            "[test1234_PARAM_NAME]\nsummary\n[test1234_PARAM_VALUE]\nDone\n[test1234_TOOL_END]"
+            "[test1234_PARAM]\nsummary\nDone\n[test1234_TOOL_END]"
         )
         done, summary = is_done(response, "test1234")
         self.assertTrue(done)
@@ -328,7 +326,7 @@ class TestIsDoneTaskCompleted(unittest.TestCase):
             "Let me do something first.\n\n"
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_task_completed\n"
-            "[test1234_PARAM_NAME]\nsummary\n[test1234_PARAM_VALUE]\nSummary\n[test1234_TOOL_END]"
+            "[test1234_PARAM]\nsummary\nSummary\n[test1234_TOOL_END]"
         )
         done, summary = is_done(response, "test1234")
         self.assertTrue(done)
@@ -344,7 +342,7 @@ class TestIsDoneTaskCompleted(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_task_completed\n"
-            "[test1234_PARAM_NAME]\nsummary\n[test1234_PARAM_VALUE]\n\n[test1234_TOOL_END]"
+            "[test1234_PARAM]\nsummary\n\n[test1234_TOOL_END]"
         )
         done, summary = is_done(response, "test1234")
         self.assertTrue(done)
@@ -354,7 +352,7 @@ class TestIsDoneTaskCompleted(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_write_file\n"
-            "[test1234_PARAM_NAME]\ncontent\n[test1234_PARAM_VALUE]\nSome text [DONE] more text\n[test1234_TOOL_END]"
+            "[test1234_PARAM]\ncontent\nSome text [DONE] more text\n[test1234_TOOL_END]"
         )
         done, summary = is_done(response, "test1234")
         self.assertFalse(done)
@@ -363,7 +361,7 @@ class TestIsDoneTaskCompleted(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_task_completed\n"
-            "[test1234_PARAM_NAME]\nsummary\n[test1234_PARAM_VALUE]\nAdded: divide(a, b) — handles zero, returns float\n[test1234_TOOL_END]"
+            "[test1234_PARAM]\nsummary\nAdded: divide(a, b) — handles zero, returns float\n[test1234_TOOL_END]"
         )
         done, summary = is_done(response, "test1234")
         self.assertTrue(done)
@@ -379,7 +377,7 @@ class TestIsDoneTaskCompleted(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_list_directory\n"
-            "[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\n.\n[test1234_TOOL_END]\ndata: [DONE]\n\n"
+            "[test1234_PARAM]\npath\n.\n[test1234_TOOL_END]\ndata: [DONE]\n\n"
         )
         done, summary = is_done(response, "test1234")
         self.assertFalse(done)
@@ -390,8 +388,8 @@ class TestIsDoneTaskCompleted(unittest.TestCase):
         response = (
             f"[{prefix}_TOOL_START]\n[{prefix}_TOOL_NAME]\n"
             f"{prefix}_task_completed\n"
-            f"[{prefix}_PARAM_NAME]\nsummary\n"
-            f"[{prefix}_PARAM_VALUE]\nDone with prefix\n"
+            f"[{prefix}_PARAM]\nsummary\n"
+            f"Done with prefix\n"
             f"[{prefix}_TOOL_END]"
         )
         done, summary = is_done(response, prefix)
@@ -413,7 +411,7 @@ class TestNonToolContentStripping(unittest.TestCase):
     def test_text_before_and_after_tool(self):
         response = (
             "I'm going to list the directory.\n\n"
-            "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\ntest1234_list_directory\n[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\n.\n[test1234_TOOL_END]\n\n"
+            "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\ntest1234_list_directory\n[test1234_PARAM]\npath\n.\n[test1234_TOOL_END]\n\n"
             "Then I'll read the files."
         )
         result = self._strip_non_tool(response)
@@ -424,9 +422,9 @@ class TestNonToolContentStripping(unittest.TestCase):
     def test_multiple_tool_blocks_with_text_between(self):
         response = (
             "First: list\n"
-            "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\ntest1234_list_directory\n[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\n.\n[test1234_TOOL_END]\n"
+            "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\ntest1234_list_directory\n[test1234_PARAM]\npath\n.\n[test1234_TOOL_END]\n"
             "Then: read\n"
-            "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\ntest1234_read_file\n[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\nmain.py\n[test1234_TOOL_END]\n"
+            "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\ntest1234_read_file\n[test1234_PARAM]\npath\nmain.py\n[test1234_TOOL_END]\n"
             "Finally: done"
         )
         result = self._strip_non_tool(response)
@@ -445,14 +443,14 @@ class TestNonToolContentStripping(unittest.TestCase):
         self.assertEqual(result, "")
 
     def test_unclosed_tool_block_stripped(self):
-        response = "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\ntest1234_list_directory\n[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\n."
+        response = "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\ntest1234_list_directory\n[test1234_PARAM]\npath\n."
         result = self._strip_non_tool(response)
         self.assertEqual(result, "")
 
     def test_task_completed_with_surrounding_text(self):
         response = (
             "I think we're done here.\n\n"
-            "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\ntest1234_task_completed\n[test1234_PARAM_NAME]\nsummary\n[test1234_PARAM_VALUE]\nAll done\n[test1234_TOOL_END]\n\n"
+            "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\ntest1234_task_completed\n[test1234_PARAM]\nsummary\nAll done\n[test1234_TOOL_END]\n\n"
             "Goodbye!"
         )
         result = self._strip_non_tool(response)
@@ -464,9 +462,9 @@ class TestNonToolContentStripping(unittest.TestCase):
     def test_tool_block_with_newlines_in_params(self):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\ntest1234_edit_file\n"
-            "[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\nsrc/main.py\n"
-            "[test1234_PARAM_NAME]\noriginal_text\n[test1234_PARAM_VALUE]\ndef add(a, b):\n    return a + b\n"
-            "[test1234_PARAM_NAME]\nnew_text\n[test1234_PARAM_VALUE]\ndef add(a, b):\n    return a + b\n\n"
+            "[test1234_PARAM]\npath\nsrc/main.py\n"
+            "[test1234_PARAM]\noriginal_text\ndef add(a, b):\n    return a + b\n"
+            "[test1234_PARAM]\nnew_text\ndef add(a, b):\n    return a + b\n\n"
             "def subtract(a, b):\n    return a - b\n[test1234_TOOL_END]"
         )
         result = self._strip_non_tool(response)
@@ -481,7 +479,7 @@ class TestParseToolCallsEdgeCases(unittest.TestCase):
         response = (
             "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
             "test1234_write_file\n"
-            "[test1234_PARAM_NAME]\npath\n[test1234_PARAM_VALUE]\n\n[test1234_TOOL_END]"
+            "[test1234_PARAM]\npath\n\n[test1234_TOOL_END]"
         )
         calls = parse_tool_calls(response, "test1234")
         if calls:
@@ -493,26 +491,97 @@ class TestParseToolCallsEdgeCases(unittest.TestCase):
         response = (
             f"[{prefix}_TOOL_START]\n[{prefix}_TOOL_NAME]\n"
             f"{prefix}_write_file\n"
-            f"[{prefix}_PARAM_NAME]\npath\n"
-            f"[{prefix}_PARAM_VALUE]\ntest.txt\n"
+            f"[{prefix}_PARAM]\npath\n"
+            f"test.txt\n"
             f"[{prefix}_TOOL_END]"
         )
         calls = parse_tool_calls(response, prefix)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], "write_file")
 
+    def test_missing_param_value_tag(self):
+        """LLM sometimes uses the single [PARAM] tag format where key is on line 1 and value follows.
+
+        Format: [PARAM]\\nkey\\nvalue\\n[PARAM]\\nkey2\\nvalue2
+        """
+        response = (
+            "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
+            "test1234_write_file\n"
+            "[test1234_PARAM]\npath\n"
+            "src/main.py\n"
+            "[test1234_PARAM]\ncontent\n"
+            "def hello():\n    print('hi')\n"
+            "[test1234_TOOL_END]"
+        )
+        calls = parse_tool_calls(response, "test1234")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "write_file")
+        self.assertEqual(calls[0][1].get("path"), "src/main.py")
+        self.assertIn("def hello", calls[0][1].get("content", ""))
+
+    def test_consecutive_params_without_param_value(self):
+        """LLM uses the single [PARAM] tag format for multiple consecutive params (edit_file style)."""
+        response = (
+            "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
+            "test1234_edit_file\n"
+            "[test1234_PARAM]\npath\n"
+            "src/main.py\n"
+            "[test1234_PARAM]\noriginal_text\n"
+            "def add(a, b):\n    return a + b\n"
+            "[test1234_PARAM]\nnew_text\n"
+            "def add(a, b):\n    return a + b + 1\n"
+            "[test1234_TOOL_END]"
+        )
+        calls = parse_tool_calls(response, "test1234")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "edit_file")
+        self.assertEqual(calls[0][1].get("path"), "src/main.py")
+        self.assertIn("return a + b", calls[0][1].get("original_text", ""))
+        self.assertIn("+ 1", calls[0][1].get("new_text", ""))
+
+    def test_mixed_param_formats(self):
+        """Uses the single [PARAM] tag format."""
+        response = (
+            "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
+            "test1234_write_file\n"
+            "[test1234_PARAM]\npath\n"
+            "src/main.py\n"
+            "[test1234_PARAM]\ncontent\n"
+            "def hello():\n    print('hi')\n"
+            "[test1234_TOOL_END]"
+        )
+        calls = parse_tool_calls(response, "test1234")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "write_file")
+        self.assertEqual(calls[0][1].get("path"), "src/main.py")
+        self.assertIn("def hello", calls[0][1].get("content", ""))
+
+    def test_task_completed_missing_param_value(self):
+        """task_completed with Uses the single [PARAM] tag format."""
+        response = (
+            "[test1234_TOOL_START]\n[test1234_TOOL_NAME]\n"
+            "test1234_task_completed\n"
+            "[test1234_PARAM]\nsummary\n"
+            "All done with changes\n"
+            "[test1234_TOOL_END]"
+        )
+        calls = parse_tool_calls(response, "test1234")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "task_completed")
+        self.assertEqual(calls[0][1].get("summary"), "All done with changes")
+
 
 class TestExtractRationale(unittest.TestCase):
     def test_rationale_present(self):
         params_block = (
-            "[PARAM_NAME]\npath\n[PARAM_VALUE]\nmain.py\n"
+            "[PARAM]\npath\nmain.py\n"
             "[RATIONALE]\nThis is the main file.\n[TOOL_END]"
         )
         self.assertEqual(_extract_rationale(params_block), "This is the main file.")
 
     def test_rationale_multiline(self):
         params_block = (
-            "[PARAM_NAME]\npath\n[PARAM_VALUE]\nmain.py\n"
+            "[PARAM]\npath\nmain.py\n"
             "[RATIONALE]\nFirst line.\nSecond line.\n[TOOL_END]"
         )
         rationale = _extract_rationale(params_block)
@@ -520,19 +589,19 @@ class TestExtractRationale(unittest.TestCase):
         self.assertIn("Second line", rationale)
 
     def test_no_rationale(self):
-        params_block = "[PARAM_NAME]\npath\n[PARAM_VALUE]\nmain.py"
+        params_block = "[PARAM]\npath\nmain.py"
         self.assertIsNone(_extract_rationale(params_block))
 
     def test_empty_rationale(self):
-        params_block = "[PARAM_NAME]\npath\n[PARAM_VALUE]\nmain.py\n[RATIONALE]\n\n[TOOL_END]"
+        params_block = "[PARAM]\npath\nmain.py\n[RATIONALE]\n\n[TOOL_END]"
         self.assertIsNone(_extract_rationale(params_block))
 
 
 class TestParseParams(unittest.TestCase):
     def test_valid_params(self):
         params_block = (
-            "[PARAM_NAME]\npath\n[PARAM_VALUE]\nmain.py\n"
-            "[PARAM_NAME]\ncontent\n[PARAM_VALUE]\nhello\n"
+            "[PARAM]\npath\nmain.py\n"
+            "[PARAM]\ncontent\nhello\n"
         )
         params = _parse_params(params_block)
         self.assertIsNotNone(params)
@@ -540,7 +609,7 @@ class TestParseParams(unittest.TestCase):
         self.assertEqual(params["content"], "hello")
 
     def test_single_param(self):
-        params_block = "[PARAM_NAME]\npath\n[PARAM_VALUE]\nmain.py"
+        params_block = "[PARAM]\npath\nmain.py"
         params = _parse_params(params_block)
         self.assertIsNotNone(params)
         self.assertEqual(params["path"], "main.py")
@@ -549,12 +618,15 @@ class TestParseParams(unittest.TestCase):
         self.assertIsNone(_parse_params(""))
 
     def test_malformed_params(self):
-        params_block = "[PARAM_NAME]\npath"
-        self.assertIsNone(_parse_params(params_block))
+        # The parser uses the single [PARAM] tag format: key on line 1, value follows.
+        params_block = "[PARAM]\npath"
+        params = _parse_params(params_block)
+        self.assertIsNotNone(params)
+        self.assertEqual(params, {"path": ""})
 
     def test_params_with_newlines_in_value(self):
         params_block = (
-            "[PARAM_NAME]\ncontent\n[PARAM_VALUE]\nline1\nline2\nline3\n"
+            "[PARAM]\ncontent\nline1\nline2\nline3\n"
         )
         params = _parse_params(params_block)
         self.assertIsNotNone(params)
@@ -562,7 +634,7 @@ class TestParseParams(unittest.TestCase):
         self.assertIn("line2", params["content"])
 
     def test_params_with_colon_in_value(self):
-        params_block = "[PARAM_NAME]\npath\n[PARAM_VALUE]\nsrc/main.py"
+        params_block = "[PARAM]\npath\nsrc/main.py"
         params = _parse_params(params_block)
         self.assertIsNotNone(params)
         self.assertEqual(params["path"], "src/main.py")
@@ -1447,20 +1519,19 @@ def _prefixed_response(tool_name, params, prefix="", rationale=None):
     """
     if prefix:
         tool_name = f"{prefix}_{tool_name}"
-        ts, te, tn, pn, pv, rat = (
+        ts, te, tn, p, rat = (
             f"[{prefix}_TOOL_START]", f"[{prefix}_TOOL_END]",
-            f"[{prefix}_TOOL_NAME]", f"[{prefix}_PARAM_NAME]",
-            f"[{prefix}_PARAM_VALUE]", f"[{prefix}_RATIONALE]",
+            f"[{prefix}_TOOL_NAME]", f"[{prefix}_PARAM]", f"[{prefix}_RATIONALE]",
         )
     else:
-        ts, te, tn, pn, pv, rat = (
+        ts, te, tn, p, rat = (
             "[TOOL_START]", "[TOOL_END]", "[TOOL_NAME]",
-            "[PARAM_NAME]", "[PARAM_VALUE]", "[RATIONALE]",
+            "[PARAM]", "[RATIONALE]",
         )
 
     parts = [f"{ts}\n{tn}\n{tool_name}"]
     for k, v in params.items():
-        parts.append(f"{pn}\n{k}\n{pv}\n{v}")
+        parts.append(f"{p}\n{k}\n{v}")
     if rationale:
         parts.append(f"{rat}\n{rationale}")
     parts.append(te)
@@ -2278,8 +2349,8 @@ class TestMockLLMServer(unittest.TestCase):
         self.assertIn("[test1234_TOOL_START]", content)
         self.assertIn("[test1234_TOOL_NAME]", content)
         self.assertIn("test1234_read_file", content)
-        self.assertIn("[test1234_PARAM_NAME]", content)
-        self.assertIn("[test1234_PARAM_VALUE]", content)
+        self.assertIn("[test1234_PARAM]", content)
+        self.assertIn("[test1234_PARAM]", content)
         self.assertIn("main.py", content)
         self.assertIn("[test1234_TOOL_END]", content)
 
@@ -2353,8 +2424,8 @@ class TestInstancePrefix(unittest.TestCase):
         response = (
             f"[{prefix}_TOOL_START]\n[{prefix}_TOOL_NAME]\n"
             f"{prefix}_write_file\n"
-            f"[{prefix}_PARAM_NAME]\npath\n"
-            f"[{prefix}_PARAM_VALUE]\ntest.txt\n"
+            f"[{prefix}_PARAM]\npath\n"
+            f"test.txt\n"
             f"[{prefix}_TOOL_END]"
         )
         calls = parse_tool_calls(response, prefix)
@@ -2367,8 +2438,8 @@ class TestInstancePrefix(unittest.TestCase):
         response = (
             f"[{prefix}_TOOL_START]\n[{prefix}_TOOL_NAME]\n"
             f"{prefix}_task_completed\n"
-            f"[{prefix}_PARAM_NAME]\nsummary\n"
-            f"[{prefix}_PARAM_VALUE]\nDone\n"
+            f"[{prefix}_PARAM]\nsummary\n"
+            f"Done\n"
             f"[{prefix}_TOOL_END]"
         )
         done, summary = is_done(response, prefix)
@@ -2500,10 +2571,10 @@ class TestPendingToolApprovalEngine(unittest.TestCase):
             mock_response = (
                 f"[{prefix}_TOOL_START]\n[{prefix}_TOOL_NAME]\n"
                 f"{prefix}_create_tool\n"
-                f"[{prefix}_PARAM_NAME]\nname\n[{prefix}_PARAM_VALUE]\nmy_tool\n"
-                f"[{prefix}_PARAM_NAME]\ndescription\n[{prefix}_PARAM_VALUE]\nA test tool that does something for testing purposes\n"
-                f"[{prefix}_PARAM_NAME]\nparameters\n[{prefix}_PARAM_VALUE]\n{{}}\n"
-                f"[{prefix}_PARAM_NAME]\ncode\n[{prefix}_PARAM_VALUE]\nfrom agent_engine.tools.base import BaseTool, ToolResult\nclass my_tool(BaseTool):\n    name = 'my_tool'\n    description = 'A test tool'\n    parameters = {{}}\n    def execute(self, params):\n        return ToolResult(True, 'ok')\n"
+                f"[{prefix}_PARAM]\nname\nmy_tool\n"
+                f"[{prefix}_PARAM]\ndescription\nA test tool that does something for testing purposes\n"
+                f"[{prefix}_PARAM]\nparameters\n{{}}\n"
+                f"[{prefix}_PARAM]\ncode\nfrom agent_engine.tools.base import BaseTool, ToolResult\nclass my_tool(BaseTool):\n    name = 'my_tool'\n    description = 'A test tool'\n    parameters = {{}}\n    def execute(self, params):\n        return ToolResult(True, 'ok')\n"
                 f"[{prefix}_TOOL_END]"
             )
             with patch.object(engine.llm, 'call', return_value={

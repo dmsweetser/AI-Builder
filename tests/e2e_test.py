@@ -102,35 +102,35 @@ def main():
         # Step 1: list_directory
         {
             "pattern": "",
-            "response": "[TOOL_START]\n[TOOL_NAME]\nlist_directory\n[PARAM_NAME]\npath\n[PARAM_VALUE]\n.\n[TOOL_END]",
+            "response": "[TOOL_START]\n[TOOL_NAME]\nlist_directory\n[PARAM]\npath\n.\n[TOOL_END]",
             "finish_reason": "stop",
             "sequential": True
         },
         # Step 2: read_file (main.py)
         {
             "pattern": "",
-            "response": "[TOOL_START]\n[TOOL_NAME]\nread_file\n[PARAM_NAME]\npath\n[PARAM_VALUE]\nsrc/main.py\n[TOOL_END]",
+            "response": "[TOOL_START]\n[TOOL_NAME]\nread_file\n[PARAM]\npath\nsrc/main.py\n[TOOL_END]",
             "finish_reason": "stop",
             "sequential": True
         },
         # Step 3: edit_file (add divide function)
         {
             "pattern": "",
-            "response": "[TOOL_START]\n[TOOL_NAME]\nedit_file\n[PARAM_NAME]\npath\n[PARAM_VALUE]\nsrc/main.py\n[PARAM_NAME]\noriginal_text\n[PARAM_VALUE]\ndef add(a, b):\n    return a + b\n\ndef multiply(a, b):\n    return a * b\n\n[PARAM_NAME]\nnew_text\n[PARAM_VALUE]\ndef add(a, b):\n    return a + b\n\ndef multiply(a, b):\n    return a * b\n\ndef divide(a, b):\n    if b == 0:\n        raise ValueError(\"Cannot divide by zero\")\n    return a / b\n[TOOL_END]",
+            "response": "[TOOL_START]\n[TOOL_NAME]\nedit_file\n[PARAM]\npath\nsrc/main.py\n[PARAM]\noriginal_text\ndef add(a, b):\n    return a + b\n\ndef multiply(a, b):\n    return a * b\n\n[PARAM]\nnew_text\ndef add(a, b):\n    return a + b\n\ndef multiply(a, b):\n    return a + b\n\ndef divide(a, b):\n    if b == 0:\n        raise ValueError(\"Cannot divide by zero\")\n    return a / b\n[TOOL_END]",
             "finish_reason": "stop",
             "sequential": True
         },
         # Step 4: check_syntax
         {
             "pattern": "",
-            "response": "[TOOL_START]\n[TOOL_NAME]\ncheck_syntax\n[PARAM_NAME]\npath\n[PARAM_VALUE]\nsrc/main.py\n[TOOL_END]",
+            "response": "[TOOL_START]\n[TOOL_NAME]\ncheck_syntax\n[PARAM]\npath\nsrc/main.py\n[TOOL_END]",
             "finish_reason": "stop",
             "sequential": True
         },
         # Step 5: task_completed (replaces [DONE])
         {
             "pattern": "",
-            "response": "[TOOL_START]\n[TOOL_NAME]\ntask_completed\n[PARAM_NAME]\nsummary\n[PARAM_VALUE]\nAdded divide function to src/main.py with division-by-zero handling.\n[TOOL_END]",
+            "response": "[TOOL_START]\n[TOOL_NAME]\ntask_completed\n[PARAM]\nsummary\nAdded divide function to src/main.py with division-by-zero handling.\n[TOOL_END]",
             "finish_reason": "stop",
             "sequential": True
         },

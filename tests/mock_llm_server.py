@@ -347,12 +347,12 @@ class MockLLMServer:
             # Use prefixed markers and prefixed tool name
             lines = [f"[{prefix}_TOOL_START]", f"[{prefix}_TOOL_NAME]", f"{prefix}_{tool_name}"]
             for key, value in arguments.items():
-                lines.extend([f"[{prefix}_PARAM_NAME]", key, f"[{prefix}_PARAM_VALUE]", value])
+                lines.extend([f"[{prefix}_PARAM]", key, value])
             lines.append(f"[{prefix}_TOOL_END]")
         else:
             lines = ["[TOOL_START]", "[TOOL_NAME]", tool_name]
             for key, value in arguments.items():
-                lines.extend(["[PARAM_NAME]", key, "[PARAM_VALUE]", value])
+                lines.extend(["[PARAM]", key, value])
             lines.append("[TOOL_END]")
         response_text = "\n".join(lines)
         

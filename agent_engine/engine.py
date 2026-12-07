@@ -353,8 +353,7 @@ def _prefixed_markers(prefix: str = "") -> Dict[str, str]:
             "TOOL_START": f"[{prefix}_TOOL_START]",
             "TOOL_END": f"[{prefix}_TOOL_END]",
             "TOOL_NAME": f"[{prefix}_TOOL_NAME]",
-            "PARAM_NAME": f"[{prefix}_PARAM_NAME]",
-            "PARAM_VALUE": f"[{prefix}_PARAM_VALUE]",
+            "PARAM": f"[{prefix}_PARAM]",
             "PARAM_END": f"[{prefix}_PARAM_END]",
             "RATIONALE": f"[{prefix}_RATIONALE]",
         }
@@ -362,8 +361,7 @@ def _prefixed_markers(prefix: str = "") -> Dict[str, str]:
         "TOOL_START": "[TOOL_START]",
         "TOOL_END": "[TOOL_END]",
         "TOOL_NAME": "[TOOL_NAME]",
-        "PARAM_NAME": "[PARAM_NAME]",
-        "PARAM_VALUE": "[PARAM_VALUE]",
+        "PARAM": "[PARAM]",
         "PARAM_END": "[PARAM_END]",
         "RATIONALE": "[RATIONALE]",
     }
@@ -380,15 +378,14 @@ def build_system_prompt(tools: List[Dict[str, Any]], instance_prefix: str = "") 
     Args:
         tools: List of tool definitions from the registry.
         instance_prefix: Optional prefix. When set, ALL tool format markers
-            ([TOOL_START], [TOOL_NAME], [PARAM_NAME], [PARAM_VALUE], etc.)
+            ([TOOL_START], [TOOL_NAME], [PARAM], etc.)
             and tool names are prefixed so the agent cannot match unprefixed
             markers in source code it reads during review.
     """
     m = _marker(instance_prefix, "TOOL_START")
     m_end = _marker(instance_prefix, "TOOL_END")
     m_name = _marker(instance_prefix, "TOOL_NAME")
-    m_pname = _marker(instance_prefix, "PARAM_NAME")
-    m_pval = _marker(instance_prefix, "PARAM_VALUE")
+    m_param = _marker(instance_prefix, "PARAM")
     m_rat = _marker(instance_prefix, "RATIONALE")
 
     tool_defs = ""
@@ -405,13 +402,11 @@ def build_system_prompt(tools: List[Dict[str, Any]], instance_prefix: str = "") 
         f"{m}\n"
         f"{m_name}\n"
         "write_file\n"
-        f"{m_pname}\n"
+        f"{m_param}\n"
         "path\n"
-        f"{m_pval}\n"
         "src/hello.py\n"
-        f"{m_pname}\n"
+        f"{m_param}\n"
         "content\n"
-        f"{m_pval}\n"
         '"""Hello module."""\n'
         "from src.main import greet\n"
         "\n"
@@ -494,9 +489,8 @@ PARAMETER FORMAT (tag-based, NO EXCEPTIONS):
   1. A single tool call block using {m}...{m_end}
   2. A final completion: {m_name}
      task_completed
-     {m_pname}
+     {m_param}
      summary
-     {m_pval}
      <your summary here>
      {m_end}
 - You are FORBIDDEN from writing any other text outside of tool call blocks.
@@ -506,27 +500,22 @@ PARAMETER FORMAT (tag-based, NO EXCEPTIONS):
 - Do NOT explain what you are about to do - just DO it with a tool call.
 
 CRITICAL PARAMETER RULES:
-- EVERY parameter MUST have its own {m_pname} tag AND its own {m_pval} tag.
-- NEVER put a parameter value inside a {m_pname} block.
-- NEVER omit the {m_pval} tag after a {m_pname} tag.
-- The pattern is ALWAYS: {m_pname} -> key on next line -> {m_pval} -> value on next line(s).
-- Each {m_pname} tag is followed ONLY by the parameter key (one line).
-- Each {m_pval} tag is followed ONLY by the parameter value (can be multiple lines).
-- NEVER include the parameter key inside the {m_pval} block.
-- NEVER include the parameter value inside the {m_pname} block.
+- EVERY parameter uses exactly ONE {m_param} tag.
+- The pattern is: {m_param} -> key on next line -> value on following line(s).
+- The key is always the first line after {m_param}. Everything after the first newline is the value.
+- Each {m_param} tag produces exactly one parameter.
+- Repeat {m_param} for each additional parameter.
 
 The EXACT format for a tool call is:
 
 {m}
 {m_name}
 the tool name here
-{m_pname}
+{m_param}
 the first parameter key
-{m_pval}
 the first parameter value
-{m_pname}
+{m_param}
 the second parameter key
-{m_pval}
 the second parameter value
 {m_rat}
 (optional) Explain why you are making this tool call - your reasoning, strategy, or what you expect to happen. This helps the user understand your thought process.
@@ -535,9 +524,9 @@ the second parameter value
 Rules for the format:
 - {m} and {m_end} wrap the entire tool call
 - {m_name} appears once, right after {m}, followed by the tool name on the next line
-- Each parameter uses exactly two tags: {m_pname} followed by the key, then {m_pval} followed by the value
+- Each parameter uses exactly one {m_param} tag: key on the first line, value on the following line(s)
 - {m_rat} is optional and can appear after all parameters, before {m_end}. It contains your reasoning for the tool call.
-- Values may span multiple lines between {m_pval} and the next {m_pname} or {m_end}
+- Values may span multiple lines
 - You MUST include both {m} and {m_end}
 - Make exactly ONE tool call per response
 
@@ -588,8 +577,7 @@ def build_user_prompt(instructions: str, context: str = "", instance_prefix: str
     m = _marker(instance_prefix, "TOOL_START")
     m_end = _marker(instance_prefix, "TOOL_END")
     m_name = _marker(instance_prefix, "TOOL_NAME")
-    m_pname = _marker(instance_prefix, "PARAM_NAME")
-    m_pval = _marker(instance_prefix, "PARAM_VALUE")
+    m_param = _marker(instance_prefix, "PARAM")
     prompt = f"""TASK INSTRUCTIONS:
 {instructions}
 
@@ -603,9 +591,8 @@ CRITICAL INSTRUCTIONS:
 {m}
 {m_name}
 list_directory
-{m_pname}
+{m_param}
 path
-{m_pval}
 .
 {m_end}
 
@@ -634,27 +621,19 @@ def _strip_code_blocks(response: str) -> str:
 
 
 def parse_tool_calls(response: str, prefix: str = "") -> List[Tuple[str, Dict[str, str], Optional[str]]]:
-    """Parse tool calls from LLM response using the simplified tag-based format.
+    """Parse tool calls from LLM response using the single-tag format.
 
-    Format (standard, when no prefix):
+    Format:
         [TOOL_START]
         [TOOL_NAME]
         write_file
-        [PARAM_NAME]
+        [PARAM]
         path
-        [PARAM_VALUE]
-        .
+        src/hello.py
+        [PARAM]
+        content
+        file content here
         [TOOL_END]
-
-    Format (prefixed, when instance_prefix is set):
-        [<prefix>_TOOL_START]
-        [<prefix>_TOOL_NAME]
-        write_file
-        [<prefix>_PARAM_NAME]
-        path
-        [<prefix>_PARAM_VALUE]
-        .
-        [<prefix>_TOOL_END]
 
     When a prefix is set, this tries the prefixed form first, then falls back
     to the unprefixed form — so the engine works with both real LLMs that
@@ -671,8 +650,7 @@ def parse_tool_calls(response: str, prefix: str = "") -> List[Tuple[str, Dict[st
         m_start = markers["TOOL_START"]
         m_end = markers["TOOL_END"]
         m_name = markers["TOOL_NAME"]
-        m_pname = markers["PARAM_NAME"]
-        m_pval = markers["PARAM_VALUE"]
+        m_param = markers["PARAM"]
         m_pend = markers["PARAM_END"]
         m_rat = markers["RATIONALE"]
 
@@ -685,14 +663,13 @@ def parse_tool_calls(response: str, prefix: str = "") -> List[Tuple[str, Dict[st
 
         def _process_match(tool_name: str, params_block: str):
             tool_name = tool_name.strip()
-            marker_names = (m_pname, m_pval, m_rat, m_end, m_name,
-                            m_pname.strip('[]'), m_pval.strip('[]'),
-                            m_rat.strip('[]'), m_end.strip('[]'), m_name.strip('[]'))
+            marker_names = (m_param, m_rat, m_end, m_name,
+                            m_param.strip('[]'), m_rat.strip('[]'), m_end.strip('[]'), m_name.strip('[]'))
             if tool_name in marker_names:
                 return
             rationale = _extract_rationale(params_block, m_rat, m_end)
             params_block = re.sub(re.escape(m_rat) + r'.*?$', '', params_block, flags=re.DOTALL)
-            params = _parse_params(params_block, m_pname, m_pval, m_end)
+            params = _parse_params(params_block, m_param, m_end)
             if tool_name and params is not None:
                 if pref and tool_name.startswith(pref + '_'):
                     tool_name = tool_name[len(pref) + 1:]
@@ -741,91 +718,58 @@ def _extract_rationale(params_block: str, rationale_marker: str = "[RATIONALE]",
     return None
 
 
-def _parse_params(params_block: str, pname_marker: str = "[PARAM_NAME]",
-                  pval_marker: str = "[PARAM_VALUE]", end_marker: str = "[TOOL_END]") -> Optional[Dict[str, str]]:
-    """Parse parameters from the simplified tag-based format.
+def _parse_params(params_block: str, param_marker: str = "[PARAM]",
+                  end_marker: str = "[TOOL_END]") -> Optional[Dict[str, str]]:
+    """Parse parameters from the single-tag format.
 
     Format:
-        [PARAM_NAME]
+        [PARAM]
         key
-        [PARAM_VALUE]
         value
-        [PARAM_NAME]
+        [PARAM]
         key2
-        [PARAM_VALUE]
         value2
 
-    NAME/VALUE pairs alternate: each parameter is a NAME tag followed by a VALUE tag.
+    Each [PARAM] tag produces one parameter. The key is the first line after
+    the tag. Everything from the second line until the next [PARAM] or end
+    marker is the value.
+
+    Also handles prefixed markers: [abc123_PARAM].
     """
+    # First, strip any rationale tail so it doesn't bleed into the last param value.
+    cleaned = re.sub(r'\[[^\]]*RATIONALE\][\s\S]*$', '', params_block)
+
+    param_inner = param_marker.strip('[]')
+    tag_pattern = r'\[(?:[^\]]*' + re.escape(param_inner) + r')\]'
+    parts = re.split(f'({tag_pattern})', cleaned)
+
     params: Dict[str, str] = {}
+    i = 0
+    while i < len(parts):
+        part = parts[i].strip()
+        if not part:
+            i += 1
+            continue
 
-    # Split into tokens by tag
-    # Strategy: find all [PARAM_NAME] and [PARAM_VALUE] tags and their content
-    # Lookahead boundaries: next PARAM_VALUE, PARAM_NAME, RATIONALE, TOOL_END, TOOL_NAME, or end of string.
-    # Use wildcard patterns to also match prefixed variants (e.g., [abc_PARAM_VALUE]).
-    _base_markers = ('[PARAM_VALUE]', '[PARAM_NAME]', '[RATIONALE]', '[TOOL_END]', '[TOOL_NAME]')
-    _boundary_parts = [re.escape(m) for m in _base_markers]
-    # Also add wildcard variants for prefixed markers: [anything_PARAM_NAME], etc.
-    for base in _base_markers:
-        inner = base.strip('[]')  # e.g. PARAM_NAME
-        _boundary_parts.append(r'\[[^\]]*' + re.escape(inner) + r'\]')
-    _boundary = '|'.join(_boundary_parts)
-    name_pattern = re.escape(pname_marker) + r'\s*\n(.*?)(?=' + _boundary + r'|\Z)'
-    value_pattern = re.escape(pval_marker) + r'\s*\n(.*?)(?=' + _boundary + r'|\Z)'
+        is_param = bool(re.match(r'^\[(?:[^\]]*' + re.escape(param_inner) + r')\]$', part))
 
-    name_matches = list(re.finditer(name_pattern, params_block, re.DOTALL))
-    value_matches = list(re.finditer(value_pattern, params_block, re.DOTALL))
-
-    if len(name_matches) != len(value_matches):
-        # Fallback: try a simpler approach - just grab everything between tags.
-        # First, strip the [RATIONALE]... tail (both standard and prefixed forms)
-        # so it doesn't bleed into the last parameter value.
-        stripped = re.sub(
-            r'\[[^\]]*RATIONALE\][\s\S]*$',
-            '',
-            params_block,
-        )
-        # Split by [PARAM_NAME] and [PARAM_VALUE] tags
-        parts = re.split(r'(' + re.escape(pname_marker) + r'|' + re.escape(pval_marker) + r')', stripped)
-        if len(parts) >= 4:
-            i = 0
-            while i < len(parts) - 2:
-                if parts[i].strip() == pname_marker:
-                    key = parts[i+1].strip() if i+1 < len(parts) else ''
-                    if i+2 < len(parts) and parts[i+2].strip() == pval_marker:
-                        val = parts[i+3].strip() if i+3 < len(parts) else ''
-                        if key and val:
-                            params[key] = val
-                    i += 4
-                else:
-                    i += 1
-            return params if params else None
-        return None
-
-    if not name_matches or not value_matches:
-        return None
-
-    # Pair them up in order
-    for name_match, value_match in zip(name_matches, value_matches):
-        key = name_match.group(1).strip()
-        value = value_match.group(1).strip()
-        if key:  # Skip empty keys
-            params[key] = value
-
-    # Fallback: if we got a key that contains newlines (meaning the LLM
-    # may have placed the value inside the {m_pname} block), try to
-    # recover by splitting on the first newline and treating the rest
-    # as the value. This handles the common LLM quirk where the
-    # [PARAM_VALUE] tag is omitted.
-    recovered = {}
-    for k, v in params.items():
-        if '\n' in k and not v:
-            parts = k.split('\n', 1)
-            recovered[parts[0].strip()] = parts[1].strip() if len(parts) > 1 else ''
+        if is_param:
+            raw_content = parts[i + 1] if i + 1 < len(parts) else ''
+            content_stripped = raw_content.strip()
+            nl_idx = content_stripped.find('\n')
+            if nl_idx >= 0:
+                key = content_stripped[:nl_idx].strip()
+                value = content_stripped[nl_idx + 1:].strip()
+            else:
+                key = content_stripped
+                value = ''
+            if key:
+                params[key] = value
+            i += 2
         else:
-            recovered[k] = v
+            i += 1
 
-    return recovered if recovered else None
+    return params if params else None
 
 
 def is_done(response: str, prefix: str = "") -> Tuple[bool, str]:
@@ -840,7 +784,7 @@ def is_done(response: str, prefix: str = "") -> Tuple[bool, str]:
     m_start = markers["TOOL_START"]
     m_end = markers["TOOL_END"]
     m_name = markers["TOOL_NAME"]
-    m_pval = markers["PARAM_VALUE"]
+    m_param = markers["PARAM"]
 
     # Build the task_completed name(s) to look for
     task_names = ["task_completed"]
@@ -853,7 +797,7 @@ def is_done(response: str, prefix: str = "") -> Tuple[bool, str]:
         pm_start = pmarkers["TOOL_START"]
         pm_end = pmarkers["TOOL_END"]
         pm_name = pmarkers["TOOL_NAME"]
-        pm_pval = pmarkers["PARAM_VALUE"]
+        pm_param = pmarkers["PARAM"]
         for task_name in task_names:
             task_match = re.search(
                 re.escape(pm_start) + r'.*?' + re.escape(pm_name) + r'\s*' + re.escape(task_name) + r'\s.*?' + re.escape(pm_end),
@@ -862,7 +806,7 @@ def is_done(response: str, prefix: str = "") -> Tuple[bool, str]:
             )
             if task_match:
                 summary_match = re.search(
-                    re.escape(pm_pval) + r'\s*(.*?)\s*' + re.escape(pm_end),
+                    re.escape(pm_param) + r'\s*.*?\n(.*?)\s*' + re.escape(pm_end),
                     task_match.group(0),
                     re.DOTALL,
                 )
@@ -995,7 +939,7 @@ class AgentEngine:
 
         # Generate a unique instance prefix for this agent run using epoch ticks.
         # This prefix is prepended to ALL tool format markers ([TOOL_START],
-        # [TOOL_NAME], [PARAM_NAME], [PARAM_VALUE], etc.) and tool names.
+        # [TOOL_NAME], [PARAM], etc.) and tool names.
         # When the agent reads its own source code, tool call blocks in the code
         # use unprefixed markers (e.g. [TOOL_NAME]\nlist_directory), so the parser
         # won't extract them as tool calls because it expects the prefixed form
@@ -1910,8 +1854,7 @@ class AgentEngine:
                         m_start = _marker(self.instance_prefix, "TOOL_START")
                         m_end = _marker(self.instance_prefix, "TOOL_END")
                         m_name = _marker(self.instance_prefix, "TOOL_NAME")
-                        m_pname = _marker(self.instance_prefix, "PARAM_NAME")
-                        m_pval = _marker(self.instance_prefix, "PARAM_VALUE")
+                        m_param = _marker(self.instance_prefix, "PARAM")
                         self.messages.append({
                             "role": "user",
                             "content": (
@@ -1919,12 +1862,11 @@ class AgentEngine:
                                 f"{m_start}\n"
                                 f"{m_name}\n"
                                 "a relevant tool name\n"
-                                f"{m_pname}\n"
+                                f"{m_param}\n"
                                 "a relevant param name\n"
-                                f"{m_pval}\n"
                                 "a relevant param value\n"
                                 f"{m_end}\n"
-                                f"Each parameter needs its own {m_pname} and {m_pval} pair. "
+                                f"Each parameter uses one {m_param} tag: key on the first line, value on the following line(s). "
                                 "Please use a tool call to continue."
                             ),
                         })
@@ -1979,8 +1921,7 @@ class AgentEngine:
                     m_start = _marker(self.instance_prefix, "TOOL_START")
                     m_end = _marker(self.instance_prefix, "TOOL_END")
                     m_name = _marker(self.instance_prefix, "TOOL_NAME")
-                    m_pname = _marker(self.instance_prefix, "PARAM_NAME")
-                    m_pval = _marker(self.instance_prefix, "PARAM_VALUE")
+                    m_param = _marker(self.instance_prefix, "PARAM")
                     self.messages.append({
                         "role": "user",
                         "content": (
@@ -1991,12 +1932,11 @@ class AgentEngine:
                             f"{m_start}\n"
                             f"{m_name}\n"
                             "a relevant tool name\n"
-                            f"{m_pname}\n"
+                            f"{m_param}\n"
                             "a relevant param name\n"
-                            f"{m_pval}\n"
                             "a relevant param value\n"
                             f"{m_end}\n"
-                            f"Each parameter needs its own {m_pname} and {m_pval} pair. "
+                            f"Each parameter uses one {m_param} tag: key on the first line, value on the following line(s). "
                             "Keep your response short and output ONLY the tool call."
                         ),
                     })
@@ -2011,8 +1951,7 @@ class AgentEngine:
                     m_start = _marker(self.instance_prefix, "TOOL_START")
                     m_end = _marker(self.instance_prefix, "TOOL_END")
                     m_name = _marker(self.instance_prefix, "TOOL_NAME")
-                    m_pname = _marker(self.instance_prefix, "PARAM_NAME")
-                    m_pval = _marker(self.instance_prefix, "PARAM_VALUE")
+                    m_param = _marker(self.instance_prefix, "PARAM")
                     self.messages.append({
                         "role": "user",
                         "content": (
@@ -2021,12 +1960,11 @@ class AgentEngine:
                             f"{m_start}\n"
                             f"{m_name}\n"
                             "a relevant tool name\n"
-                            f"{m_pname}\n"
+                            f"{m_param}\n"
                             "a relevant param name\n"
-                            f"{m_pval}\n"
                             "a relevant param value\n"
                             f"{m_end}\n"
-                            f"Each parameter needs its own {m_pname} and {m_pval} pair. "
+                            f"Each parameter uses one {m_param} tag: key on the first line, value on the following line(s). "
                             "Please use a tool call to continue."
                         ),
                     })

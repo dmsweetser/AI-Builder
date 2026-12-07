@@ -908,13 +908,11 @@ def _run_engine_in_background(project_config, output_dir, step_callback=None, st
                     f"    [TOOL_START]\n"
                     f"    [TOOL_NAME]\n"
                     f"    <tool_name>\n"
-                    f"    [PARAM_NAME]\n"
+                    f"    [PARAM]\n"
                     f"    <param_key_1>\n"
-                    f"    [PARAM_VALUE]\n"
                     f"    <param_value_1>\n"
-                    f"    [PARAM_NAME]\n"
+                    f"    [PARAM]\n"
                     f"    <param_key_2>\n"
-                    f"    [PARAM_VALUE]\n"
                     f"    <param_value_2>\n"
                     f"    [TOOL_END]\n\n"
                     f"  OPTION 2 — Signal completion:\n"
@@ -922,9 +920,8 @@ def _run_engine_in_background(project_config, output_dir, step_callback=None, st
                     f"    [TOOL_START]\n"
                     f"    [TOOL_NAME]\n"
                     f"    task_completed\n"
-                    f"    [PARAM_NAME]\n"
+                    f"    [PARAM]\n"
                     f"    summary\n"
-                    f"    [PARAM_VALUE]\n"
                     f"    <your summary here>\n"
                     f"    [TOOL_END]\n\n"
                     f"IMPORTANT RULES:\n"
@@ -1120,8 +1117,7 @@ def api_agent_inject():
                 m_start = _eng_marker(engine.instance_prefix, "TOOL_START")
                 m_end = _eng_marker(engine.instance_prefix, "TOOL_END")
                 m_name = _eng_marker(engine.instance_prefix, "TOOL_NAME")
-                m_pname = _eng_marker(engine.instance_prefix, "PARAM_NAME")
-                m_pval = _eng_marker(engine.instance_prefix, "PARAM_VALUE")
+                m_param = _eng_marker(engine.instance_prefix, "PARAM")
                 continuation_msg = (
                     f"[CONTINUATION] Your previous run was interrupted. "
                     f"The user has new instructions for you. "
@@ -1135,13 +1131,11 @@ def api_agent_inject():
                     f"    {m_start}\n"
                     f"    {m_name}\n"
                     f"    <tool_name>\n"
-                    f"    {m_pname}\n"
+                    f"    {m_param}\n"
                     f"    <param_key_1>\n"
-                    f"    {m_pval}\n"
                     f"    <param_value_1>\n"
-                    f"    {m_pname}\n"
+                    f"    {m_param}\n"
                     f"    <param_key_2>\n"
-                    f"    {m_pval}\n"
                     f"    <param_value_2>\n"
                     f"    {m_end}\n\n"
                     f"  OPTION 2 — Signal completion:\n"
@@ -1149,9 +1143,8 @@ def api_agent_inject():
                     f"    {m_start}\n"
                     f"    {m_name}\n"
                     f"    task_completed\n"
-                    f"    {m_pname}\n"
+                    f"    {m_param}\n"
                     f"    summary\n"
-                    f"    {m_pval}\n"
                     f"    <your summary here>\n"
                     f"    {m_end}\n\n"
                     f"IMPORTANT RULES:\n"
@@ -1298,8 +1291,7 @@ def api_agent_inject():
             m_start = _eng_marker(engine.instance_prefix, "TOOL_START")
             m_end = _eng_marker(engine.instance_prefix, "TOOL_END")
             m_name = _eng_marker(engine.instance_prefix, "TOOL_NAME")
-            m_pname = _eng_marker(engine.instance_prefix, "PARAM_NAME")
-            m_pval = _eng_marker(engine.instance_prefix, "PARAM_VALUE")
+            m_param = _eng_marker(engine.instance_prefix, "PARAM")
             continuation_msg = (
                 f"[CONTINUATION] Your previous run completed. "
                 f"The user has new instructions for you. "
@@ -1313,13 +1305,11 @@ def api_agent_inject():
                 f"    {m_start}\n"
                 f"    {m_name}\n"
                 f"    <tool_name>\n"
-                f"    {m_pname}\n"
+                f"    {m_param}\n"
                 f"    <param_key_1>\n"
-                f"    {m_pval}\n"
                 f"    <param_value_1>\n"
-                f"    {m_pname}\n"
+                f"    {m_param}\n"
                 f"    <param_key_2>\n"
-                f"    {m_pval}\n"
                 f"    <param_value_2>\n"
                 f"    {m_end}\n\n"
                 f"  OPTION 2 — Signal completion:\n"
@@ -1327,9 +1317,8 @@ def api_agent_inject():
                 f"    {m_start}\n"
                 f"    {m_name}\n"
                 f"    task_completed\n"
-                f"    {m_pname}\n"
+                f"    {m_param}\n"
                 f"    summary\n"
-                f"    {m_pval}\n"
                 f"    <your summary here>\n"
                 f"    {m_end}\n\n"
                 f"IMPORTANT RULES:\n"

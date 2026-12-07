@@ -27,3 +27,5 @@ aib_instance*/*
 llama.cpp-bin/*
 models/*
 .DS_Store
+scripts/models*
+scripts/llama.cpp-bin*

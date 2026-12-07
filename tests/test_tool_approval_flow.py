@@ -58,9 +58,8 @@ def _make_tool_call_response(tool_name, params, prefix="", rationale=None):
         [PREFIX_TOOL_START]
         [PREFIX_TOOL_NAME]
         tool_name
-        [PREFIX_PARAM_NAME]
+        [PREFIX_PARAM]
         key
-        [PREFIX_PARAM_VALUE]
         value
         ...
         [PREFIX_TOOL_END]
@@ -68,24 +67,21 @@ def _make_tool_call_response(tool_name, params, prefix="", rationale=None):
     With rationale appended before TOOL_END if provided.
     """
     if prefix:
-        ts, te, tn, pn, pv, rat = (
+        ts, te, tn, pm, rat = (
             f"[{prefix}_TOOL_START]", f"[{prefix}_TOOL_END]",
-            f"[{prefix}_TOOL_NAME]", f"[{prefix}_PARAM_NAME]",
-            f"[{prefix}_PARAM_VALUE]", f"[{prefix}_RATIONALE]",
+            f"[{prefix}_TOOL_NAME]", f"[{prefix}_PARAM]", f"[{prefix}_RATIONALE]",
         )
         actual_tool_name = f"{prefix}_{tool_name}"
     else:
-        ts, te, tn, pn, pv, rat = (
-            "[TOOL_START]", "[TOOL_END]", "[TOOL_NAME]",
-            "[PARAM_NAME]", "[PARAM_VALUE]", "[RATIONALE]",
+        ts, te, tn, pm, rat = (
+            "[TOOL_START]", "[TOOL_END]", "[TOOL_NAME]", "[PARAM]", "[RATIONALE]",
         )
         actual_tool_name = tool_name
 
     parts = [ts, tn, actual_tool_name]
     for k, v in params.items():
-        parts.append(pn)
+        parts.append(pm)
         parts.append(k)
-        parts.append(pv)
         parts.append(v)
     if rationale:
         parts.append(rat)
