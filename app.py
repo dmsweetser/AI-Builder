@@ -872,27 +872,61 @@ def _run_engine_in_background(project_config, output_dir, step_callback=None, st
             engine.step_count = len(prev_step_history)
             reconstructed_messages = [engine.messages[0]]
             all_tool_names = engine.tools.tool_names()
+
+            # Collect llm_call responses indexed by step number for lookup.
+            llm_responses = {}
             for h in prev_step_history:
-                if h.get("tool") in all_tool_names:
-                    res = h.get("result", {})
-                    content = res.get("content", "")
-                    error = res.get("error", "")
-                    summary = res.get("summary", "")
-                    if error:
-                        result_display = f"Error: {error}"
-                    elif summary:
-                        result_display = summary
-                        if content:
-                            result_display += f"\n\nOutput:\n{content}\n"
-                    elif content:
-                        result_display = content
-                    else:
-                        result_display = "(no output)"
-                    tool_name = h.get("tool", "unknown")
-                    reconstructed_messages.append({
-                        "role": "user",
-                        "content": f"[TOOL RESULT for {tool_name}]\n{result_display}\n[END TOOL RESULT]\n\nNow continue with your next action."
-                    })
+                if h.get("tool") == "llm_call":
+                    llm_responses[h.get("step", 0)] = h.get("result", {}).get("content", "")
+
+            tool_steps = [h for h in prev_step_history if h.get("tool") in all_tool_names]
+            for idx, h in enumerate(tool_steps):
+                res = h.get("result", {})
+                content = res.get("content", "")
+                error = res.get("error", "")
+                summary = res.get("summary", "")
+                if error:
+                    result_display = f"Error: {error}"
+                elif summary:
+                    result_display = summary
+                    if content:
+                        result_display += f"\n\nOutput:\n{content}\n"
+                elif content:
+                    result_display = content
+                else:
+                    result_display = "(no output)"
+                tool_name = h.get("tool", "unknown")
+                # Maintain role alternation: after system, first msg must be
+                # user.  Between tool results, insert the assistant's response
+                # (from the llm_call step) so we get user→assistant→user, not
+                # user→user→user.
+                if idx > 0:
+                    # Each tool step has a corresponding llm_call with the
+                    # same step number.  Look it up.
+                    step_num = h.get("step", 0)
+                    llm_response = llm_responses.get(step_num, "")
+                    if llm_response:
+                        reconstructed_messages.append({
+                            "role": "assistant",
+                            "content": llm_response,
+                        })
+                reconstructed_messages.append({
+                    "role": "user",
+                    "content": f"[TOOL RESULT for {tool_name}]\n{result_display}\n[END TOOL RESULT]\n\nNow continue with your next action."
+                })
+            # Ensure the last message before the continuation is 'user' (it is,
+            # since we always append tool results as user). If there were no
+            # tool steps, we need an initial user prompt.
+            last_role = reconstructed_messages[-1]["role"] if reconstructed_messages else "system"
+            if last_role != "user":
+                reconstructed_messages.append({
+                    "role": "user",
+                    "content": (
+                        f"TASK INSTRUCTIONS:\n{project_config.get('instructions', '')}\n\n"
+                        "Review what was already done, then take "
+                        "the next appropriate action."
+                    ),
+                })
             reconstructed_messages.append({
                 "role": "user",
                 "content": (
@@ -1065,12 +1099,15 @@ def api_agent_inject():
 
                 # Rebuild conversation from existing steps.
                 # Start with the system prompt, then walk each step:
-                #   LLM response -> tool call -> tool result
+                #   initial user prompt (if no prior tool steps)
+                #   LLM response (assistant) -> tool result (user)
+                # We must maintain strict role alternation: system → user →
+                # assistant → user → assistant → user ...
                 reconstructed_messages = [engine.messages[0]]  # system prompt
                 step_count = len(existing_steps)
 
                 all_tool_names = engine.tools.tool_names()
-                for h in existing_steps:
+                for idx, h in enumerate(existing_steps):
                     step_num = h.get("step", 0)
                     step_tool = h.get("tool", "")
                     step_result = h.get("result", {})
@@ -1088,6 +1125,22 @@ def api_agent_inject():
                         # every llm_call step.
                         llm_response = step_content
                         if llm_response:
+                            # Ensure role alternation: after system, first msg
+                            # must be user.  If no prior tool steps, inject the
+                            # initial user prompt that triggered this LLM call.
+                            has_prior_tool_steps = any(
+                                eh.get("tool") in all_tool_names
+                                for eh in existing_steps[:idx]
+                            )
+                            if not has_prior_tool_steps:
+                                reconstructed_messages.append({
+                                    "role": "user",
+                                    "content": (
+                                        f"TASK INSTRUCTIONS:\n{instruction}\n\n"
+                                        "Review what was already done, then take "
+                                        "the next appropriate action."
+                                    ),
+                                })
                             reconstructed_messages.append({
                                 "role": "assistant",
                                 "content": llm_response,
@@ -1243,12 +1296,15 @@ def api_agent_inject():
 
             # Rebuild conversation from existing steps.
             # Start with the system prompt, then walk each step:
-            #   LLM response -> tool call -> tool result
+            #   initial user prompt (if no prior tool steps)
+            #   LLM response (assistant) -> tool result (user)
+            # We must maintain strict role alternation: system → user →
+            # assistant → user → assistant → user ...
             reconstructed_messages = [engine.messages[0]]  # system prompt
             step_count = len(existing_steps)
 
             all_tool_names = engine.tools.tool_names()
-            for h in existing_steps:
+            for idx, h in enumerate(existing_steps):
                 step_num = h.get("step", 0)
                 step_tool = h.get("tool", "")
                 step_result = h.get("result", {})
@@ -1262,6 +1318,22 @@ def api_agent_inject():
                     # step's result.content (written after the LLM call).
                     llm_response = step_content
                     if llm_response:
+                        # Ensure role alternation: after system, first msg
+                        # must be user.  If no prior tool steps, inject the
+                        # initial user prompt that triggered this LLM call.
+                        has_prior_tool_steps = any(
+                            eh.get("tool") in all_tool_names
+                            for eh in existing_steps[:idx]
+                        )
+                        if not has_prior_tool_steps:
+                            reconstructed_messages.append({
+                                "role": "user",
+                                "content": (
+                                    f"TASK INSTRUCTIONS:\n{instruction}\n\n"
+                                    "Review what was already done, then take "
+                                    "the next appropriate action."
+                                ),
+                            })
                         reconstructed_messages.append({
                             "role": "assistant",
                             "content": llm_response,
