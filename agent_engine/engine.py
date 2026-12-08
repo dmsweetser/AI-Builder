@@ -1136,6 +1136,74 @@ class AgentEngine:
         except Exception as e:
             logging.debug(f"Project settings reload check failed (non-critical): {e}")
 
+    def _audit_conversation_history(self):
+        """Audit and auto-fix the conversation message ordering.
+
+        Ensures:
+        1. The FIRST message is always 'system'.
+        2. After the system message, messages alternate strictly:
+           user, assistant, user, assistant, ...
+        3. If the first message is not system, prepend a system message.
+        4. If the first message after system is not 'user', prepend an
+           innocuous user message.
+        5. If any adjacent pair has the same role, insert an innocuous
+           user message to break the duplicate.
+
+        This runs before every LLM call to guarantee the API sees a
+        well-formed message sequence.
+        """
+        if not self.messages:
+            return
+
+        fixed = False
+        messages = self.messages
+
+        # 1. Ensure first message is system
+        if messages[0].get("role") != "system":
+            messages.insert(0, {
+                "role": "system",
+                "content": self.system_prompt,
+            })
+            fixed = True
+            logging.debug("Audit: prepended missing system message")
+
+        # 2. Ensure second message (first non-system) is 'user'
+        if len(messages) >= 2 and messages[1].get("role") != "user":
+            messages.insert(1, {
+                "role": "user",
+                "content": "Please begin working on the task. Start by exploring the project structure.",
+            })
+            fixed = True
+            logging.debug("Audit: prepended user message after system")
+
+        # 3. Fix any adjacent duplicate roles (after index 1)
+        #    Expected pattern after system: user, assistant, user, assistant, ...
+        i = 1
+        while i < len(messages):
+            if i + 1 < len(messages) and messages[i].get("role") == messages[i + 1].get("role"):
+                # Duplicate role detected — insert an innocuous user message
+                # before the duplicate to restore alternation.
+                role = "user"
+                if messages[i].get("role") == "user":
+                    role = "assistant"
+
+                messages.insert(i + 1, {
+                    "role": role,
+                    "content": "I am ready for the next step. Please continue.",
+                })
+                fixed = True
+                logging.debug(
+                    f"Audit: inserted user message at index {i+1} to fix "
+                    f"role duplication ({messages[i].get('role')})"
+                )
+                # Don't increment i — check the new message against next
+            i += 1
+
+        if fixed:
+            logging.debug(
+                f"Audit: conversation history fixed. Now {len(messages)} messages."
+            )
+
     def _check_pending_tools(self, emit_once=True):
         """Check for pending tools and emit events / inject reminder for the LLM.
 
@@ -1477,6 +1545,9 @@ class AgentEngine:
                 # Reload project settings to pick up live changes (instructions,
                 # enabled_tools, rootDirectory) before each LLM call.
                 self._reload_project_settings()
+                # Audit conversation history: ensure system message first,
+                # then strict user/assistant alternation. Auto-fix any issues.
+                self._audit_conversation_history()
                 try:
                     msg_summary = f"{sum(1 for m in self.messages if m['role']=='system')}S/{sum(1 for m in self.messages if m['role']=='user')}U/{sum(1 for m in self.messages if m['role']=='assistant')}A"
                     self.logger.info(f"Calling LLM with {len(self.messages)} messages ({msg_summary})")

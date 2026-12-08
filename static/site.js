@@ -428,6 +428,25 @@ function buildToolSelectorForElement(elementId, disabledTools, customTools) {
     var container = document.getElementById(elementId);
     if (!container) return;
     var html = '';
+
+    // Collect all tools: custom first, then built-in
+    var allToolNames = [];
+
+    if (customTools && customTools.length > 0) {
+        html += '<div style="margin-bottom:12px;">';
+        html += '<div style="font-size:11px;font-weight:bold;color:var(--text-muted);margin-bottom:4px;">CUSTOM TOOLS (project-local)</div>';
+        html += '<div class="tool-selector-grid">';
+        customTools.forEach(function(toolName) {
+            allToolNames.push(toolName);
+            var isChecked = disabledTools && disabledTools.indexOf(toolName) === -1;
+            html += '<label class="tool-checkbox" style="display:flex;align-items:center;gap:6px;font-size:12px;padding:4px 8px;background:var(--muted);border-radius:4px;cursor:pointer;min-width:0;">' +
+                '<input type="checkbox" class="tool-cb" data-toolname="' + escapeHtml(toolName) + '" value="' + toolName + '" data-tool-type="custom" ' + (isChecked ? 'checked' : '') + '>' +
+                '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">' + escapeHtml(toolName) + '</span> <span style="font-size:10px;color:var(--text-muted);white-space:nowrap;">(custom)</span></label>';
+        });
+        html += '</div></div>';
+    }
+
+    // Built-in tools section
     html += '<div style="margin-bottom:12px;">';
     html += '<div style="font-size:11px;font-weight:bold;color:var(--text-muted);margin-bottom:4px;">BUILT-IN TOOLS</div>';
     html += '<div class="tool-selector-grid">';
@@ -436,26 +455,30 @@ function buildToolSelectorForElement(elementId, disabledTools, customTools) {
         html += '<div style="color:var(--text-muted);font-size:11px;padding:4px 0;">Loading tools...</div>';
     }
     tools.forEach(function(toolName) {
+        allToolNames.push(toolName);
         var isChecked = disabledTools && disabledTools.indexOf(toolName) === -1;
         html += '<label class="tool-checkbox" style="display:flex;align-items:center;gap:6px;font-size:12px;padding:4px 8px;background:var(--muted);border-radius:4px;cursor:pointer;min-width:0;">' +
-            '<input type="checkbox" class="tool-cb" data-toolname="' + escapeHtml(toolName) + '" value="' + toolName + '" ' + (isChecked ? 'checked' : '') + '>' +
+            '<input type="checkbox" class="tool-cb" data-toolname="' + escapeHtml(toolName) + '" value="' + toolName + '" data-tool-type="builtin" ' + (isChecked ? 'checked' : '') + '>' +
             '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">' + escapeHtml(toolName) + '</span></label>';
     });
     html += '</div></div>';
-    if (customTools && customTools.length > 0) {
-        html += '<div style="margin-bottom:12px;">';
-        html += '<div style="font-size:11px;font-weight:bold;color:var(--text-muted);margin-bottom:4px;">CUSTOM TOOLS (project-local)</div>';
-        html += '<div class="tool-selector-grid">';
-        customTools.forEach(function(toolName) {
-            var isChecked = disabledTools && disabledTools.indexOf(toolName) === -1;
-            html += '<label class="tool-checkbox" style="display:flex;align-items:center;gap:6px;font-size:12px;padding:4px 8px;background:var(--muted);border-radius:4px;cursor:pointer;min-width:0;">' +
-                '<input type="checkbox" class="tool-cb" data-toolname="' + escapeHtml(toolName) + '" value="' + toolName + '" ' + (isChecked ? 'checked' : '') + '>' +
-                '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">' + escapeHtml(toolName) + '</span> <span style="font-size:10px;color:var(--text-muted);white-space:nowrap;">(custom)</span></label>';
-        });
-        html += '</div></div>';
-    }
+
+    // CHECK/UNCHECK ALL toggle
+    html += '<div style="margin-bottom:8px;">';
+    html += '<button type="button" class="btn btn-xs btn-secondary" onclick="toggleAllToolCheckboxes(\'' + elementId + '\', true)" style="font-size:10px;padding:2px 8px;">☑ CHECK ALL</button> ';
+    html += '<button type="button" class="btn btn-xs btn-secondary" onclick="toggleAllToolCheckboxes(\'' + elementId + '\', false)" style="font-size:10px;padding:2px 8px;">☐ UNCHECK ALL</button>';
+    html += '</div>';
+
     html += '<div style="color:var(--text-muted);font-size:11px;padding:4px 0;">Checked = enabled. Uncheck to disable.</div>';
     container.innerHTML = html;
+}
+
+// Toggle all checkboxes in a tool selector container
+function toggleAllToolCheckboxes(elementId, checked) {
+    var container = document.getElementById(elementId);
+    if (!container) return;
+    var checkboxes = container.querySelectorAll('.tool-cb');
+    checkboxes.forEach(function(cb) { cb.checked = checked; });
 }
 
 // === Chat ===
