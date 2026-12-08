@@ -345,6 +345,48 @@
                     resultDiv.textContent = '(no response)';
                 }
                 entry.appendChild(resultDiv);
+            } else if (step.tool === 'create_tool') {
+                entry.classList.add('pending-approval');
+                const toolDiv = document.createElement('div');
+                toolDiv.className = 'step-tool';
+                toolDiv.style.color = 'var(--mc-gold)';
+                toolDiv.textContent = '🔧 PENDING TOOL APPROVAL';
+                entry.appendChild(toolDiv);
+                const resultDiv = document.createElement('div');
+                resultDiv.className = 'step-result';
+                resultDiv.style.cssText = 'color:var(--mc-gold);white-space:pre-wrap;';
+                const toolName = step.params ? (step.params.name || 'unknown') : 'unknown';
+                const summary = step.result ? (step.result.summary || 'Tool proposed for approval') : '';
+                const content = step.result ? (step.result.content || '') : '';
+                resultDiv.innerHTML = '<strong>Tool:</strong> ' + toolName + '<br><strong>Status:</strong> ' + summary + '<br><br><pre style="font-size:8px;max-height:150px;overflow:auto;background:var(--mc-bg);padding:6px;border:1px solid var(--mc-border);margin:4px 0;white-space:pre-wrap;">' + content.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</pre>';
+                entry.appendChild(resultDiv);
+                // Add approve/reject buttons if project output dir is known
+                if (_viewOutputDir) {
+                    const actionsDiv = document.createElement('div');
+                    actionsDiv.className = 'tool-actions';
+                    actionsDiv.style.cssText = 'display:flex;gap:8px;margin-top:8px;';
+                    const approveBtn = document.createElement('button');
+                    approveBtn.className = 'btn btn-success';
+                    approveBtn.style.cssText = 'font-size:8px;padding:4px 12px;';
+                    approveBtn.textContent = '✓ APPROVE';
+                    approveBtn.onclick = function() {
+                        approvePendingTool(toolName, _viewOutputDir, function() {
+                            entry.innerHTML = '<div class="step-tool" style="color:var(--mc-emerald);">✓ Tool "' + toolName + '" approved</div>';
+                        });
+                    };
+                    const rejectBtn = document.createElement('button');
+                    rejectBtn.className = 'btn btn-danger';
+                    rejectBtn.style.cssText = 'font-size:8px;padding:4px 12px;';
+                    rejectBtn.textContent = '✗ REJECT';
+                    rejectBtn.onclick = function() {
+                        rejectPendingTool(toolName, _viewOutputDir, function() {
+                            entry.innerHTML = '<div class="step-tool" style="color:var(--mc-nether);">✗ Tool "' + toolName + '" rejected</div>';
+                        });
+                    };
+                    actionsDiv.appendChild(approveBtn);
+                    actionsDiv.appendChild(rejectBtn);
+                    entry.appendChild(actionsDiv);
+                }
             } else if (step.tool === 'request_user_input') {
                 entry.classList.add('pending-approval');
                 const toolDiv = document.createElement('div');
@@ -628,6 +670,43 @@
             , 5000)
         }
             
+
+        // Approve a pending tool proposal
+        function approvePendingTool(toolName, outputDir, callback) {
+            fetch('/api/tools/pending/' + encodeURIComponent(toolName) + '/approve', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ project_output_dir: outputDir })
+            })
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+                console.log('Tool approved:', toolName, data);
+                if (callback) callback();
+            })
+            .catch(function(err) {
+                console.error('Approve failed:', err);
+                alert('Failed to approve tool: ' + err.message);
+            });
+        }
+
+        // Reject a pending tool proposal
+        function rejectPendingTool(toolName, outputDir, callback) {
+            fetch('/api/tools/pending/' + encodeURIComponent(toolName) + '/reject', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ project_output_dir: outputDir })
+            })
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+                console.log('Tool rejected:', toolName, data);
+                if (callback) callback();
+            })
+            .catch(function(err) {
+                console.error('Reject failed:', err);
+                alert('Failed to reject tool: ' + err.message);
+            });
+        }
+
 
         // Enter key handler
         document.addEventListener('keydown', function (e) {
