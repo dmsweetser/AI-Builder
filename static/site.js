@@ -405,18 +405,22 @@ function saveProjectChanges() {
     var unchecked = document.querySelectorAll('#details-tool-selector input[type="checkbox"]:not(:checked)');
     var disabledTools = [];
     unchecked.forEach(function(cb) { disabledTools.push(cb.value); });
-    fetch('/api/projects/' + projectId + '/tools', {
+    // Save disabled_tools FIRST (chain via .then) so the project save sees the updated state
+    var toolsPromise = fetch('/api/projects/' + projectId + '/tools', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({disabled_tools: disabledTools})
-    }).catch(function(err) { console.error('Failed to save project tools:', err); });
-    return fetch('/api/projects/' + projectId, { method: 'POST', body: formData })
-        .then(function(res) { return res.json(); })
-        .then(function(data) {
-            if (data.status === 'saved') fetchState();
-            return data;
-        })
-        .catch(function(err) { console.error('Failed to save project:', err); throw err; });
+    }).then(function(r) { return r.json(); }).catch(function(err) { console.error('Failed to save project tools:', err); return {}; });
+    // Save project data, then refresh state after BOTH complete
+    return toolsPromise.then(function() {
+        return fetch('/api/projects/' + projectId, { method: 'POST', body: formData })
+            .then(function(res) { return res.json(); })
+            .then(function(data) {
+                if (data.status === 'saved') fetchState();
+                return data;
+            })
+            .catch(function(err) { console.error('Failed to save project:', err); throw err; });
+    });
 }
 
 // === Tool Selector ===
@@ -434,7 +438,12 @@ function buildToolSelectorForElement(elementId, disabledTools, customTools) {
 
     if (customTools && customTools.length > 0) {
         html += '<div style="margin-bottom:12px;">';
-        html += '<div style="font-size:11px;font-weight:bold;color:var(--text-muted);margin-bottom:4px;">CUSTOM TOOLS (project-local)</div>';
+        html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">' +
+            '<span style="font-size:11px;font-weight:bold;color:var(--text-muted);">CUSTOM TOOLS (project-local)</span>' +
+            '<span style="font-size:10px;color:var(--text-muted);width:70%;">' +
+            '<button type="button" class="btn btn-xs btn-secondary" onclick="toggleAllToolCheckboxes(\'' + elementId + '\', true, \'custom\')" style="font-size:10px;padding:2px 6px;">CHECK ALL</button> ' +
+            '<button type="button" class="btn btn-xs btn-secondary" onclick="toggleAllToolCheckboxes(\'' + elementId + '\', false, \'custom\')" style="font-size:10px;padding:2px 6px;">UNCHECK ALL</button>' +
+            '</span></div>';
         html += '<div class="tool-selector-grid">';
         customTools.forEach(function(toolName) {
             allToolNames.push(toolName);
@@ -448,7 +457,12 @@ function buildToolSelectorForElement(elementId, disabledTools, customTools) {
 
     // Built-in tools section
     html += '<div style="margin-bottom:12px;">';
-    html += '<div style="font-size:11px;font-weight:bold;color:var(--text-muted);margin-bottom:4px;">BUILT-IN TOOLS</div>';
+    html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">' +
+        '<span style="font-size:11px;font-weight:bold;color:var(--text-muted);">BUILT-IN TOOLS</span>' +
+        '<span style="font-size:10px;color:var(--text-muted);width:70%;">' +
+        '<button type="button" class="btn btn-xs btn-secondary" onclick="toggleAllToolCheckboxes(\'' + elementId + '\', true, \'builtin\')" style="font-size:10px;padding:2px 6px;">CHECK ALL</button> ' +
+        '<button type="button" class="btn btn-xs btn-secondary" onclick="toggleAllToolCheckboxes(\'' + elementId + '\', false, \'builtin\')" style="font-size:10px;padding:2px 6px;">UNCHECK ALL</button>' +
+        '</span></div>';
     html += '<div class="tool-selector-grid">';
     var tools = (AVAILABLE_TOOLS && AVAILABLE_TOOLS.length > 0) ? AVAILABLE_TOOLS.slice().sort() : [];
     if (tools.length === 0) {
@@ -463,21 +477,23 @@ function buildToolSelectorForElement(elementId, disabledTools, customTools) {
     });
     html += '</div></div>';
 
-    // CHECK/UNCHECK ALL toggle
-    html += '<div style="margin-bottom:8px;">';
-    html += '<button type="button" class="btn btn-xs btn-secondary" onclick="toggleAllToolCheckboxes(\'' + elementId + '\', true)" style="font-size:10px;padding:2px 8px;">☑ CHECK ALL</button> ';
-    html += '<button type="button" class="btn btn-xs btn-secondary" onclick="toggleAllToolCheckboxes(\'' + elementId + '\', false)" style="font-size:10px;padding:2px 8px;">☐ UNCHECK ALL</button>';
-    html += '</div>';
-
     html += '<div style="color:var(--text-muted);font-size:11px;padding:4px 0;">Checked = enabled. Uncheck to disable.</div>';
     container.innerHTML = html;
 }
 
 // Toggle all checkboxes in a tool selector container
-function toggleAllToolCheckboxes(elementId, checked) {
+function toggleAllToolCheckboxes(elementId, checked, toolType) {
     var container = document.getElementById(elementId);
     if (!container) return;
-    var checkboxes = container.querySelectorAll('.tool-cb');
+    var checkboxes;
+    if (toolType === 'custom') {
+        checkboxes = container.querySelectorAll('.tool-cb[data-tool-type="custom"]');
+    } else if (toolType === 'builtin') {
+        checkboxes = container.querySelectorAll('.tool-cb[data-tool-type="builtin"]');
+    } else {
+        // Legacy: no toolType specified, toggle all (backward compat)
+        checkboxes = container.querySelectorAll('.tool-cb');
+    }
     checkboxes.forEach(function(cb) { cb.checked = checked; });
 }
 

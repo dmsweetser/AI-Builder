@@ -445,7 +445,8 @@ CRITICAL: You MUST take at least one tool call before using task_completed. You 
 - ALWAYS use read_file before edit_file. edit_file requires original_text (the exact text to replace) and new_text (the replacement). After editing, you MUST read back the affected area (with edge context) to verify the change.
 - read_file is your default file reader — it includes size info (chars, lines, bytes) in its summary. If the file is large, its content may be truncated but the summary tells you the full size.
 - For large files, use read_file_range with a line_range parameter to read specific sections. Its summary includes the total line count so you always know the file's full size.
-- NEVER default to read_full_file — it bypasses all truncation and can overflow the context window. Only use it when you've checked read_file's summary and the full content is genuinely required.
+- When a file is critical to understanding the task and its size (from read_file's summary) is under ~20000 characters, prefer read_full_file to get the complete content in one call rather than risking truncated output with read_file. This saves steps and avoids missing important details.
+- Use read_full_file when you need the complete file to make informed editing decisions — for example, when you need to see the full structure of a config file, a small module, or a file where context from the end is needed to edit the beginning correctly.
 - ALWAYS include ALL required parameters for every tool call. Missing parameters will cause errors.
 - ALWAYS use check_syntax after editing to verify correctness.
 - If the user asks you to run a tool, you must ALWAYS IMMEDIATELY execute the closest matching existing tool before you create a new one
@@ -480,9 +481,12 @@ FILE READING (CRITICAL - READ CAREFULLY):
 - `read_file_range` is for reading specific line ranges from large files.
   Its summary always includes the file's total line count.
 - `read_full_file` bypasses ALL truncation and returns the ENTIRE file.
-  WARNING: This can return huge amounts of text and cause context overflow.
-  Only use read_full_file when you have checked read_file's summary and determined
-  the full content is genuinely required. NEVER default to read_full_file.
+  When a file is under ~20000 characters and is critical to your task,
+  use read_full_file to get the complete content in one call. This is more
+  efficient than read_file (which may truncate) and prevents you from missing
+  important details. Use read_full_file for small config files, small modules,
+  or any file where you need full context to make correct editing decisions.
+  Only use read_file_range for files that are genuinely too large to read entirely.
 
 PARAMETER FORMAT (tag-based, NO EXCEPTIONS):
 - Your ENTIRE response MUST be exactly ONE of the following:
