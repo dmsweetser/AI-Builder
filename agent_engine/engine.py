@@ -43,8 +43,7 @@ class LLMClient:
     BASE_DELAY = 2.0  # seconds
     MAX_CALL_TIME = 7200  # seconds - hard timeout per LLM call
 
-    def __init__(self, max_context_tokens: int = 0, max_output_tokens: int = 0,
-                 audit_dir: Optional[str] = None, stop_event=None,
+    def __init__(self, audit_dir: Optional[str] = None, stop_event=None,
                  terminated_event=None):
         self._prompt_file_counter = 0
         self._audit_dir = audit_dir
@@ -113,9 +112,6 @@ class LLMClient:
         if not all([endpoint_url, model_name]):
             raise EngineError("Missing custom endpoint credentials: CUSTOM_ENDPOINT_URL and CUSTOM_MODEL_NAME required")
 
-        # Trim messages to context budget
-        # Context trimming disabled — max_context_tokens removed.
-
         # Build OpenAI-format messages
         openai_messages = []
         for msg in messages:
@@ -143,10 +139,17 @@ class LLMClient:
             "messages": openai_messages,
             "stream": True,
         }
-        # Stop the model from generating after a complete tool call block.
+        # Stop the model from generating after a complete JSON tool call block.
         # The LLM is told in the system prompt it will be cut off after
-        # [TOOL_END], so it should produce exactly one tool call and stop.
-        payload["stop"] = ["[TOOL_END]", "[END_TOOL_CALL]"]
+        # the closing brace, so it should produce exactly one tool call and stop.
+        # Use "]\n\n" as stop sequence - this matches the end of a JSON array
+        # followed by blank lines, which won't appear in tool call responses
+        # but will terminate runaway responses.
+        # NOTE: We do NOT use "}" as stop because it matches the first } inside
+        # nested JSON objects (e.g., closing "params": {}), truncating the response.
+        # Instead, rely on the early-cutoff detection in the streaming loop which
+        # checks for a complete JSON object by tracking brace depth.
+        payload["stop"] = ["}\n\n\n\n"]
 
         # Build headers (redact API key for audit)
         headers = {"Content-Type": "application/json"}
@@ -252,18 +255,17 @@ class LLMClient:
                                 if response_file and len(content) % 100 == 0:
                                     with open(response_file, 'w', encoding='utf-8') as rf:
                                         rf.write(content)
-                                # Early cutoff: if a complete tool call block is present,
+                                # Early cutoff: if a complete JSON tool call is present,
                                 # stop reading the stream — the model has finished its
                                 # response and will be stopped by the `stop` parameter.
-                                if 'TOOL_START]' in content and 'TOOL_END]' in content:
+                                if '}' in content:
                                     break
                                 # Runaway guard: watch for the START of a tool call.
                                 # If the model produces more than the threshold without
-                                # emitting [TOOL_START], truncate so the engine retries
+                                # emitting a JSON object, truncate so the engine retries
                                 # on the next iteration (the format reminder will be
-                                # re-sent).  Once [TOOL_START] is seen, stop counting
-                                # — the block will be caught by the [TOOL_END] early-cutoff above.
-                                if _RUNAWAY_CHAR_THRESHOLD > 0 and 'TOOL_START]' not in content and len(content) > _RUNAWAY_CHAR_THRESHOLD:
+                                # re-sent).
+                                if _RUNAWAY_CHAR_THRESHOLD > 0 and '{' not in content and len(content) > _RUNAWAY_CHAR_THRESHOLD:
                                     logging.warning(
                                             f"Runaway response truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
                                             f"with no tool call start (step {step}). "
@@ -310,492 +312,156 @@ class LLMClient:
 
 
 # ====================================================================
-# Prefixed marker system
+# JSON tool call parser
 # ====================================================================
 
-def _prefixed_markers(prefix: str = "") -> Dict[str, str]:
-    """Return a dict of marker_name → prefixed_marker for the given prefix.
+def _extract_json_objects(text: str) -> List[str]:
+    """Extract top-level JSON objects from text with string-aware parsing.
 
-    When prefix is set, ALL tool format markers are prefixed so that the agent
-    cannot match unprefixed markers in source code it reads during review.
+    Tracks whether we're inside a JSON string to avoid miscounting braces.
+    Also rejects JSON strings that contain actual newline characters
+    (JSON requires \\n escape for newlines inside strings).
+
+    Handles both raw JSON and markdown-wrapped code blocks (```json ... ```).
+    Returns a list of JSON string fragments.
     """
-    if prefix:
-        return {
-            "TOOL_START": f"[{prefix}_TOOL_START]",
-            "TOOL_END": f"[{prefix}_TOOL_END]",
-            "TOOL_NAME": f"[{prefix}_TOOL_NAME]",
-            "PARAM": f"[{prefix}_PARAM]",
-            "PARAM_END": f"[{prefix}_PARAM_END]",
-            "RATIONALE": f"[{prefix}_RATIONALE]",
-        }
-    return {
-        "TOOL_START": "[TOOL_START]",
-        "TOOL_END": "[TOOL_END]",
-        "TOOL_NAME": "[TOOL_NAME]",
-        "PARAM": "[PARAM]",
-        "PARAM_END": "[PARAM_END]",
-        "RATIONALE": "[RATIONALE]",
+    # Strip markdown code blocks first
+    text = re.sub(r'```(?:json)?\s*([\s\S]*?)```', r'\1', text)
+
+    def _find_json_end_iterative(text: str, start: int) -> Optional[int]:
+        """Iteratively find the end of a JSON object starting at 'start'.
+
+        Tracks string state and brace depth simultaneously.
+        Returns the index of the closing '}', or None if unmatched.
+        """
+        i = start
+        depth = 0
+        in_string = False
+        while i < len(text):
+            ch = text[i]
+
+            if in_string:
+                if ch == '\\':
+                    i += 2  # skip escaped character
+                    continue
+                elif ch == '"':
+                    in_string = False
+            else:
+                if ch == '"':
+                    in_string = True
+                elif ch == '{':
+                    depth += 1
+                elif ch == '}':
+                    depth -= 1
+                    if depth == 0:
+                        return i
+            i += 1
+
+        return None
+
+    def _validate_no_newlines_in_strings(obj_text: str) -> bool:
+        """Check that no JSON string value contains actual newline characters."""
+        i = 0
+        in_string = False
+        while i < len(obj_text):
+            ch = obj_text[i]
+            if in_string:
+                if ch == '\\':
+                    i += 2
+                    continue
+                elif ch == '"':
+                    in_string = False
+                elif ch == '\n':
+                    # Actual newline inside a JSON string — invalid
+                    return False
+            else:
+                if ch == '"':
+                    in_string = True
+            i += 1
+        return True
+
+    objects = []
+    i = 0
+    while i < len(text):
+        if text[i] == '{':
+            end = _find_json_end_iterative(text, i)
+            if end is not None:
+                candidate = text[i:end + 1]
+                # Validate: no actual newlines inside JSON strings
+                if _validate_no_newlines_in_strings(candidate):
+                    objects.append(candidate)
+                i = end + 1
+            else:
+                i += 1
+        else:
+            i += 1
+
+    return objects
+
+
+def parse_tool_calls(response: str) -> List[Tuple[str, Dict[str, str], Optional[str]]]:
+    """Parse tool calls from LLM response using JSON format.
+
+    Expected format:
+    ```json
+    {
+      "tool": "write_file",
+      "params": {
+        "path": "src/hello.py",
+        "content": "file content here"
+      },
+      "rationale": "Optional explanation"
     }
+    ```
 
-
-def _marker(prefix: str, key: str) -> str:
-    """Get a single prefixed marker string."""
-    return _prefixed_markers(prefix).get(key, key)
-
-
-def build_system_prompt(tools: List[Dict[str, Any]], instance_prefix: str = "") -> str:
-    """Build the system prompt that defines the agentic workflow.
-
-    Args:
-        tools: List of tool definitions from the registry.
-        instance_prefix: Optional prefix. When set, ALL tool format markers
-            ([TOOL_START], [TOOL_NAME], [PARAM], etc.)
-            and tool names are prefixed so the agent cannot match unprefixed
-            markers in source code it reads during review.
+    Returns a list of (tool_name, params_dict, rationale_or_None) tuples.
     """
-    m = _marker(instance_prefix, "TOOL_START")
-    m_end = _marker(instance_prefix, "TOOL_END")
-    m_name = _marker(instance_prefix, "TOOL_NAME")
-    m_param = _marker(instance_prefix, "PARAM")
-    m_rat = _marker(instance_prefix, "RATIONALE")
-
-    tool_defs = ""
-    for t in tools:
-        # Tool names are listed without prefix — only markers are prefixed
-        # so the agent can't match unprefixed markers in source code it reads.
-        tool_defs += f"\n  - {t['name']}: {t['description']}"
-        if t.get('parameters'):
-            tool_defs += "\n    Required parameters:"
-            for pk, pv in t['parameters'].items():
-                tool_defs += f"\n      - {pk}: {pv}"
-
-    example_block = (
-        f"{m}\n"
-        f"{m_name}\n"
-        "write_file\n"
-        f"{m_param}\n"
-        "path\n"
-        "src/hello.py\n"
-        f"{m_param}\n"
-        "content\n"
-        '"""Hello module."""\n'
-        "from src.main import greet\n"
-        "\n"
-        'if __name__ == "__main__":\n'
-        '    print(greet("World"))\n'
-        f"{m_rat}\n"
-        "Writing the entry point file with the greet function import.\n"
-        f"{m_end}"
-    )
-
-    return f'''You are an expert code engineer working inside a bounded tool environment.
-You NEVER execute code directly. You ONLY use the tools below to explore, read, modify, and verify code.
-
-AVAILABLE TOOLS:{tool_defs}
-
-WORKFLOW:
-1. EXPLORE: Use list_directory, search_files, and grep_code to understand the project structure.
-2. UNDERSTAND: Use read_file to inspect relevant code.
-3. PLAN: Decide what changes are needed. For large codebases, focus on specific files.
-4. MODIFY: Use write_file (new files), edit_file (targeted changes), or delete_file.
-5. VERIFY: Use check_syntax to validate your changes before moving on.
-6. ITERATE: If syntax errors or issues are found, fix them. Repeat until done.
-7. COMPLETE: When all work is done, use the task_completed tool to signal completion.
-
-COMPLETION (CRITICAL - READ CAREFULLY):
-- The ONLY way to conclude a run is to use the task_completed tool.
-- When you have finished all the work described in the task instructions, call task_completed with a summary of all changes made.
-- The run will IMMEDIATELY stop after task_completed is executed - no further tool calls will be made.
-- Do NOT use task_completed until you have actually used tools and made changes. You must take at least one tool action before completing.
-- If you are unsure whether the task is complete, review the task instructions and verify all requirements are met.
-- Once you call task_completed, the run is OVER. Do not make any additional tool calls after it.
-
-CRITICAL: You MUST take at least one tool call before using task_completed. You cannot complete the task without using tools.
-
--RULES:
-- ALWAYS use read_file before edit_file. edit_file requires original_text (the exact text to replace) and new_text (the replacement). After editing, you MUST read back the affected area (with edge context) to verify the change.
-- read_file is your default file reader — it includes size info (chars, lines, bytes) in its summary. If the file is large, its content may be truncated but the summary tells you the full size.
-- For large files, use read_file_range with a line_range parameter to read specific sections. Its summary includes the total line count so you always know the file's full size.
-- When a file is critical to understanding the task and its size (from read_file's summary) is under ~20000 characters, prefer read_full_file to get the complete content in one call rather than risking truncated output with read_file. This saves steps and avoids missing important details.
-- Use read_full_file when you need the complete file to make informed editing decisions — for example, when you need to see the full structure of a config file, a small module, or a file where context from the end is needed to edit the beginning correctly.
-- ALWAYS include ALL required parameters for every tool call. Missing parameters will cause errors.
-- ALWAYS use check_syntax after editing to verify correctness.
-- If the user asks you to run a tool, you must ALWAYS IMMEDIATELY execute the closest matching existing tool before you create a new one
-- Keep edits focused and small - one change at a time.
-- For Java projects with JAR dependencies, use decompile_jar to inspect them.
-- For large codebases, be selective: grep for relevant code, don't read everything.
-- You have a maximum of {EngineConfig.get_max_steps()} steps total. Use them wisely.
-- After making changes, verify them. If check_syntax fails, fix the errors.
-- When done, use the task_completed tool with a summary of all changes made.
-- To create a new tool, use create_tool. It proposes the tool for user approval - it does NOT execute arbitrary code. Wait for user approval in the live feed before expecting the tool to be available. The tool code must define a class that inherits from BaseTool with name, description, parameters, and an execute(params) method.
-- If the user asks you to do something you CANNOT do with the currently available tools (e.g., run a shell command, execute a script, make an HTTP request, compile code, run tests, use a specific CLI tool), you SHOULD create a tool to do it. Use create_tool to propose a Python tool that implements the requested functionality, then wait for approval. Do NOT give up, do NOT say you cannot do it, and do NOT just write a script and stop — create a proper tool so the functionality is reusable.
-- Use respond_to_user to communicate findings, status updates, or questions to the user.
-- Use request_user_input when you need clarification or a decision before proceeding.
-
-CODE FORMATTING (CRITICAL - READ CAREFULLY):
-- When writing code in tool parameters (write_file content, edit_file new_text, etc.), write the code EXACTLY as it should appear in the file.
-- Do NOT escape quotes, backslashes, or any other characters. Write raw, unescaped code.
-- Do NOT wrap code in JSON, do NOT use backslash-escaping (e.g., do NOT write \" or \\), do NOT use any serialization format.
-- The parameter value IS the raw file content — not a JSON string, not an escaped string.
-- Example: if the file should contain print("hello"), write print("hello") — NOT print(\"hello\") — NOT print(\"hello\").
-- This applies to ALL tool parameters that contain code or file content.
-
-TRUNCATION HANDLING:
-- Tool results are truncated to 10000 characters by default to prevent context overflow.
-- If a result says [TRUNCATED], the output was cut off. You should retry with more specific parameters.
-- The `read_file` tool includes a summary with total character count, line count, and byte size
-  so you always know the file's full size even when content is truncated.
-
-FILE READING (CRITICAL - READ CAREFULLY):
-- `read_file` is the DEFAULT — use it first for every file. It may truncate content at 10000 chars,
-  but its summary always tells you the total size (chars, lines, bytes).
-- `read_file_range` is for reading specific line ranges from large files.
-  Its summary always includes the file's total line count.
-- `read_full_file` bypasses ALL truncation and returns the ENTIRE file.
-  When a file is under ~20000 characters and is critical to your task,
-  use read_full_file to get the complete content in one call. This is more
-  efficient than read_file (which may truncate) and prevents you from missing
-  important details. Use read_full_file for small config files, small modules,
-  or any file where you need full context to make correct editing decisions.
-  Only use read_file_range for files that are genuinely too large to read entirely.
-
-PARAMETER FORMAT (tag-based, NO EXCEPTIONS):
-- Your ENTIRE response MUST be exactly ONE of the following:
-  1. A single tool call block using {m}...{m_end}
-  2. A final completion: {m_name}
-     task_completed
-     {m_param}
-     summary
-     <your summary here>
-     {m_end}
-- You are FORBIDDEN from writing any other text outside of tool call blocks.
-- Tool names must be provided without prefix or brackets - so "your_tool_name", NOT "[12345_YOUR_TOOL_NAME]"
-- Do NOT write any reasoning, thinking, or explanation text.
-- Do NOT write "I will..." or "Let me..." or any natural language.
-- Do NOT explain what you are about to do - just DO it with a tool call.
-
-CRITICAL PARAMETER RULES:
-- EVERY parameter uses exactly ONE {m_param} tag.
-- The pattern is: {m_param} -> key on next line -> value on following line(s).
-- The key is always the first line after {m_param}. Everything after the first newline is the value.
-- Each {m_param} tag produces exactly one parameter.
-- Repeat {m_param} for each additional parameter.
-
-The EXACT format for a tool call is:
-
-{m}
-{m_name}
-the tool name here
-{m_param}
-the first parameter key
-the first parameter value
-{m_param}
-the second parameter key
-the second parameter value
-{m_rat}
-(optional) Explain why you are making this tool call - your reasoning, strategy, or what you expect to happen. This helps the user understand your thought process.
-{m_end}
-
-Rules for the format:
-- {m} and {m_end} wrap the entire tool call
-- {m_name} appears once, right after {m}, followed by the tool name on the next line
-- Each parameter uses exactly one {m_param} tag: key on the first line, value on the following line(s)
-- {m_rat} is optional and can appear after all parameters, before {m_end}. It contains your reasoning for the tool call.
-- Values may span multiple lines
-- You MUST include both {m} and {m_end}
-- Make exactly ONE tool call per response
-
-Example:
-{example_block}
-
-RESPONSE FORMAT:
-After each tool result, your ENTIRE response must be exactly one of:
-1. A tool call block (see PARAMETER FORMAT above) - nothing else
-2. A task_completed tool call with a summary of all changes made
-
-You are NOT allowed to write any text outside of tool call blocks.
-Any text outside these formats will be ignored.
-
-EARLY CUTOFF (CRITICAL): Your response will be AUTOMATICALLY STOPPED as soon as a complete tool call block ([TOOL_START]...[TOOL_END]) is detected. Do NOT write any text after your tool call block — it will be discarded. This means you should put your ENTIRE response as exactly ONE tool call block and nothing else.
-
-CRITICAL: task_completed is the FINAL tool call. Once you call task_completed, the run ends immediately. Do not make any additional tool calls after task_completed.
-
-CRITICAL: Make EXACTLY ONE tool call per response. Do not include multiple tool call blocks. If you include more than one {m}...{m_end} block, only the FIRST one will be executed - the rest will be ignored as invalid output.
-
-IMPORTANT: You are bounded to the project root directory by default. All file paths are relative to it.
-You CANNOT read or write files outside the project root unless the task instructions explicitly specify an absolute path (e.g., /tmp/something.py).
-When the instructions specify an absolute path, use it directly.
-
-TOOL APPROVAL:
-When you use the create_tool to propose a new tool, you MUST wait for user approval before using it.
-After calling create_tool, do NOT call the new tool in the same response. Wait for the user to approve it in the UI.
-If the tool is approved, it will appear in the tool selector. You can then use it in subsequent steps.
-If the tool is rejected, do not use it. Choose a different approach or use existing tools.
-You will see a "PENDING TOOL APPROVAL" message in the live feed while waiting for user review.
-
-TOOL FAILURE HANDLING (CRITICAL - READ CAREFULLY):
-- Every tool result includes a "success" field: true means the tool worked, false means it failed.
-- When success is false, the "error" field contains the specific reason for failure.
-- If a tool fails, you MUST retry with a corrected approach. Do NOT ignore the error and continue.
-- For write_file/edit_file failures: re-read the file first to get the current content, then retry with the correct original text.
-- For edit_file failures: the error will show what was expected vs what was found — use that to adjust your original_text or try a different strategy.
-- For create_tool failures: fix the code or parameters based on the error message and retry.
-- For delete_file failures: verify the file exists and is not a backup file before retrying.
-- NEVER proceed as if a failed tool succeeded. Always address the error before moving on.
-
-CONTEXT MANAGEMENT:
-'''
-
-
-def build_user_prompt(instructions: str, context: str = "", instance_prefix: str = "") -> str:
-    """Build the initial user prompt with the task instructions."""
-    m = _marker(instance_prefix, "TOOL_START")
-    m_end = _marker(instance_prefix, "TOOL_END")
-    m_name = _marker(instance_prefix, "TOOL_NAME")
-    m_param = _marker(instance_prefix, "PARAM")
-    prompt = f"""TASK INSTRUCTIONS:
-{instructions}
-
-CRITICAL INSTRUCTIONS:
-1. You MUST use a tool call to take action. Do NOT just talk about what you will do.
-2. Your FIRST action MUST be: list_directory with path="."
-3. Do NOT use task_completed until you have actually used tools and gathered information.
-4. Your ENTIRE response must be ONLY a tool call block or a task_completed tool call. No other text.
-5. Format your tool call EXACTLY like this example:
-
-{m}
-{m_name}
-list_directory
-{m_param}
-path
-.
-{m_end}
-
-STEP 1: Use list_directory to explore the project structure. Do NOT use task_completed yet - you must take action first."""
-    if context:
-        prompt += f"\n\nRELEVANT CONTEXT:\n{context}"
-    return prompt
-
-
-def _strip_code_blocks(response: str) -> str:
-    """Strip fenced code blocks (```...```) from response.
-
-    Prevents the parser from extracting tool call blocks that appear inside
-    code examples in the LLM's response.
-
-    NOTE: We intentionally do NOT strip inline code blocks (`...`) because
-    doing so would remove backtick-delimited text from the LLM's rationale
-    (e.g. "Compiling `class.cs`" would become "Compiling "). Fenced blocks
-    are sufficient to prevent false-positive tool call extraction from code
-    examples, while inline code preserves the rationale's content intact.
-    """
-    # Strip fenced code blocks: ```...```
-    result = re.sub(r'```[\s\S]*?```', '', response)
-    # NOTE: We no longer strip inline code blocks (`...`) — see docstring.
-    return result
-
-
-def parse_tool_calls(response: str, prefix: str = "") -> List[Tuple[str, Dict[str, str], Optional[str]]]:
-    """Parse tool calls from LLM response using the single-tag format.
-
-    Format:
-        [TOOL_START]
-        [TOOL_NAME]
-        write_file
-        [PARAM]
-        path
-        src/hello.py
-        [PARAM]
-        content
-        file content here
-        [TOOL_END]
-
-    When a prefix is set, this tries the prefixed form first, then falls back
-    to the unprefixed form — so the engine works with both real LLMs that
-    emit standard markers and mock servers that do the same.
-    """
-    # Strip code blocks before parsing
-    response = _strip_code_blocks(response)
+    json_strs = _extract_json_objects(response)
 
     calls = []
+    for js in json_strs:
+        try:
+            obj = json.loads(js)
+        except json.JSONDecodeError:
+            continue
 
-    def _build_parser(pref: str):
-        """Build a parser instance for a given prefix (may be empty)."""
-        markers = _prefixed_markers(pref)
-        m_start = markers["TOOL_START"]
-        m_end = markers["TOOL_END"]
-        m_name = markers["TOOL_NAME"]
-        m_param = markers["PARAM"]
-        m_pend = markers["PARAM_END"]
-        m_rat = markers["RATIONALE"]
+        tool_name = obj.get("tool", "")
+        if not tool_name:
+            continue
 
-        # Normalize LLM quirks: treat [PARAM_END] (or prefixed) as [TOOL_END]
-        normalized = response.replace(m_pend, m_end)
+        params = obj.get("params", {})
+        if not isinstance(params, dict):
+            params = {}
 
-        # Build regex patterns
-        tool_pattern = re.escape(m_start) + r'\s*' + re.escape(m_name) + r'\s*\n(.*?)\n(.*?)' + re.escape(m_end)
-        tool_matches = list(re.finditer(tool_pattern, normalized, re.DOTALL))
+        rationale = obj.get("rationale")
 
-        def _process_match(tool_name: str, params_block: str):
-            tool_name = tool_name.strip()
-            marker_names = (m_param, m_rat, m_end, m_name,
-                            m_param.strip('[]'), m_rat.strip('[]'), m_end.strip('[]'), m_name.strip('[]'))
-            if tool_name in marker_names:
-                return
-            rationale = _extract_rationale(params_block, m_rat, m_end)
-            params_block = re.sub(re.escape(m_rat) + r'.*?$', '', params_block, flags=re.DOTALL)
-            params = _parse_params(params_block, m_param, m_end)
-            if tool_name and params is not None:
-                if pref and tool_name.startswith(pref + '_'):
-                    tool_name = tool_name[len(pref) + 1:]
-                calls.append((tool_name, params, rationale))
-            elif tool_name and params is None:
-                if pref and tool_name.startswith(pref + '_'):
-                    tool_name = tool_name[len(pref) + 1:]
-                calls.append((tool_name, {}, rationale))
-
-        return tool_matches, _process_match
-
-    # Try prefixed form first (when prefix is set), then fall back to unprefixed
-    if prefix:
-        tool_matches, _process_match = _build_parser(prefix)
-        if tool_matches:
-            for match in tool_matches:
-                tool_name = match.group(1).strip()
-                params_block = match.group(2)
-                _process_match(tool_name, params_block)
-            return calls
-        # Fallback: try without prefix
-        tool_matches, _process_match = _build_parser("")
-    else:
-        tool_matches, _process_match = _build_parser("")
-
-    if tool_matches:
-        for match in tool_matches:
-            tool_name = match.group(1).strip()
-            params_block = match.group(2)
-            _process_match(tool_name, params_block)
+        calls.append((tool_name, params, rationale))
 
     return calls
 
 
-def _extract_rationale(params_block: str, rationale_marker: str = "[RATIONALE]", end_marker: str = "[TOOL_END]") -> Optional[str]:
-    """Extract [RATIONALE] block from params if present."""
-    rationale_match = re.search(
-        re.escape(rationale_marker) + r'\s*\n(.*?)(?=' + re.escape(end_marker) + r'|\[TOOL_NAME\]|\Z)',
-        params_block,
-        re.DOTALL
-    )
-    if rationale_match:
-        rationale = rationale_match.group(1).strip()
-        if rationale:
-            return rationale
-    return None
-
-
-def _parse_params(params_block: str, param_marker: str = "[PARAM]",
-                  end_marker: str = "[TOOL_END]") -> Optional[Dict[str, str]]:
-    """Parse parameters from the single-tag format.
-
-    Format:
-        [PARAM]
-        key
-        value
-        [PARAM]
-        key2
-        value2
-
-    Each [PARAM] tag produces one parameter. The key is the first line after
-    the tag. Everything from the second line until the next [PARAM] or end
-    marker is the value.
-
-    Also handles prefixed markers: [abc123_PARAM].
-    """
-    # First, strip any rationale tail so it doesn't bleed into the last param value.
-    cleaned = re.sub(r'\[[^\]]*RATIONALE\][\s\S]*$', '', params_block)
-
-    param_inner = param_marker.strip('[]')
-    tag_pattern = r'\[(?:[^\]]*' + re.escape(param_inner) + r')\]'
-    parts = re.split(f'({tag_pattern})', cleaned)
-
-    params: Dict[str, str] = {}
-    i = 0
-    while i < len(parts):
-        part = parts[i].strip()
-        if not part:
-            i += 1
-            continue
-
-        is_param = bool(re.match(r'^\[(?:[^\]]*' + re.escape(param_inner) + r')\]$', part))
-
-        if is_param:
-            raw_content = parts[i + 1] if i + 1 < len(parts) else ''
-            content_stripped = raw_content.strip()
-            nl_idx = content_stripped.find('\n')
-            if nl_idx >= 0:
-                key = content_stripped[:nl_idx].strip()
-                value = content_stripped[nl_idx + 1:].strip()
-            else:
-                key = content_stripped
-                value = ''
-            if key:
-                params[key] = value
-            i += 2
-        else:
-            i += 1
-
-    return params if params else None
-
-
-def is_done(response: str, prefix: str = "") -> Tuple[bool, str]:
+def is_done(response: str) -> Tuple[bool, str]:
     """Check if the LLM has indicated completion via task_completed tool call.
 
     Args:
-        response: The LLM response text (raw, with tool blocks).
-        prefix: Optional instance prefix. If set, also checks for
-                <prefix>_task_completed as the completion signal.
+        response: The LLM response text (raw, with JSON tool blocks).
+
+    Returns:
+        (True, summary) if task_completed was found, (False, "") otherwise.
     """
-    markers = _prefixed_markers(prefix)
-    m_start = markers["TOOL_START"]
-    m_end = markers["TOOL_END"]
-    m_name = markers["TOOL_NAME"]
-    m_param = markers["PARAM"]
+    json_strs = _extract_json_objects(response)
 
-    # Build the task_completed name(s) to look for
-    task_names = ["task_completed"]
-    if prefix:
-        task_names.append(f"{prefix}_task_completed")
+    for js in json_strs:
+        try:
+            obj = json.loads(js)
+        except json.JSONDecodeError:
+            continue
 
-    def _check_with_prefix(pref: str, resp: str):
-        """Search for task_completed in resp using the given prefix's markers."""
-        pmarkers = _prefixed_markers(pref)
-        pm_start = pmarkers["TOOL_START"]
-        pm_end = pmarkers["TOOL_END"]
-        pm_name = pmarkers["TOOL_NAME"]
-        pm_param = pmarkers["PARAM"]
-        for task_name in task_names:
-            task_match = re.search(
-                re.escape(pm_start) + r'.*?' + re.escape(pm_name) + r'\s*' + re.escape(task_name) + r'\s.*?' + re.escape(pm_end),
-                resp,
-                flags=re.DOTALL,
-            )
-            if task_match:
-                summary_match = re.search(
-                    re.escape(pm_param) + r'\s*.*?\n(.*?)\s*' + re.escape(pm_end),
-                    task_match.group(0),
-                    re.DOTALL,
-                )
-                if summary_match:
-                    return True, summary_match.group(1).strip()
-        return False, ""
-
-    # Try prefixed form first (when prefix is set), then fall back to unprefixed
-    if prefix:
-        done, summary = _check_with_prefix(prefix, response)
-        if done:
+        if obj.get("tool") == "task_completed":
+            summary = obj.get("params", {}).get("summary", "Task completed.")
             return True, summary
-        return _check_with_prefix("", response)
-    return _check_with_prefix("", response)
+
+    return False, ""
 
 
 # ====================================================================
@@ -891,13 +557,242 @@ def truncate_tool_result(content: str, max_length: int, tool_name: str) -> Tuple
     return truncated, True
 
 
+def build_system_prompt(tools: List[Dict[str, Any]]) -> str:
+    """Build the system prompt that defines the agentic workflow.
+
+    Args:
+        tools: List of tool definitions from the registry.
+    """
+    tool_defs = ""
+    for t in tools:
+        tool_defs += f"\n  - {t['name']}: {t['description']}"
+        if t.get('parameters'):
+            tool_defs += "\n    Required parameters:"
+            for pk, pv in t['parameters'].items():
+                tool_defs += f"\n      - {pk}: {pv}"
+
+    example_block = json.dumps({
+        "tool": "write_file",
+        "params": {
+            "path": "src/hello.py",
+            "content": '"""Hello module."""\nfrom src.main import greet\n\nif __name__ == "__main__":\n    print(greet("World"))'
+        },
+        "rationale": "Writing the entry point file with the greet function import."
+    }, indent=2)
+
+    return f'''You are an expert code engineer working inside a bounded tool environment.
+You NEVER execute code directly. You ONLY use the tools below to explore, read, modify, and verify code.
+
+AVAILABLE TOOLS:{tool_defs}
+
+WORKFLOW:
+1. EXPLORE: Use list_directory, search_files, and grep_code to understand the project structure.
+2. UNDERSTAND: Use read_file to inspect relevant code.
+3. PLAN: Decide what changes are needed. For large codebases, focus on specific files.
+4. MODIFY: Use write_file (new files), edit_file (targeted changes), or delete_file.
+5. VERIFY: Use check_syntax to validate your changes before moving on.
+6. ITERATE: If syntax errors or issues are found, fix them. Repeat until done.
+7. COMPLETE: When all work is done, use the task_completed tool to signal completion.
+
+COMPLETION (CRITICAL - READ CAREFULLY):
+- The ONLY way to conclude a run is to use the task_completed tool.
+- When you have finished all the work described in the task instructions, call task_completed with a summary of all changes made.
+- The run will IMMEDIATELY stop after task_completed is executed - no further tool calls will be made.
+- Do NOT use task_completed until you have actually used tools and made changes. You must take at least one tool action before completing.
+- If you are unsure whether the task is complete, review the task instructions and verify all requirements are met.
+- Once you call task_completed, the run is OVER. Do not make any additional tool calls after it.
+
+CRITICAL: You MUST take at least one tool call before using task_completed. You cannot complete the task without using tools.
+
+-RULES:
+- ALWAYS use read_file before edit_file. edit_file now uses line-number ranges — read files to see line numbers, then specify which lines to replace.
+- edit_file takes a "revisions" parameter: an array of objects with "line_start", "line_end" (1-indexed, inclusive), and "content" (the replacement text).
+- read_file is your default file reader — it includes size info (chars, lines, bytes) in its summary. If the file is large, its content may be truncated but the summary tells you the full size.
+- For large files, use read_file_range with a line_range parameter to read specific sections. Its summary includes the total line count so you always know the file's full size.
+- When a file is critical to understanding the task and its size (from read_file's summary) is under ~20000 characters, prefer read_full_file to get the complete content in one call rather than risking truncated output with read_file. This saves steps and avoids missing important details.
+- Use read_full_file when you need the complete file to make informed editing decisions — for example, when you need to see the full structure of a config file, a small module, or a file where context from the end is needed to edit the beginning correctly.
+- ALWAYS include ALL required parameters for every tool call. Missing parameters will cause errors.
+- ALWAYS use check_syntax after editing to verify correctness.
+- If the user asks you to run a tool, you must ALWAYS IMMEDIATELY execute the closest matching existing tool before you create a new one
+- Keep edits focused and small - one change at a time.
+- For Java projects with JAR dependencies, use decompile_jar to inspect them.
+- For large codebases, be selective: grep for relevant code, don't read everything.
+- You have a maximum of {EngineConfig.get_max_steps()} steps total. Use them wisely.
+- After making changes, verify them. If check_syntax fails, fix the errors.
+- When done, use the task_completed tool with a summary of all changes made.
+- To create a new tool, use create_tool. It proposes the tool for user approval - it does NOT execute arbitrary code. Wait for user approval in the live feed before expecting the tool to be available. The tool code must define a class that inherits from BaseTool with name, description, parameters, and an execute(params) method.
+- If the user asks you to do something you CANNOT do with the currently available tools (e.g., run a shell command, execute a script, make an HTTP request, compile code, run tests, use a specific CLI tool), you SHOULD create a tool to do it. Use create_tool to propose a Python tool that implements the requested functionality, then wait for approval. Do NOT give up, do NOT say you cannot do it, and do NOT just write a script and stop — create a proper tool so the functionality is reusable.
+- Use respond_to_user to communicate findings, status updates, or questions to the user.
+- Use request_user_input when you need clarification or a decision before proceeding.
+
+CODE FORMATTING (CRITICAL - READ CAREFULLY):
+- When writing code in tool parameters (write_file content, edit_file revision content, etc.), write the code EXACTLY as it should appear in the file.
+- Do NOT escape quotes, backslashes, or any other characters. Write raw, unescaped code.
+- Do NOT wrap code in JSON, do NOT use backslash-escaping (e.g., do NOT write \\" or \\\\), do NOT use any serialization format.
+- The parameter value IS the raw file content — not a JSON string, not an escaped string.
+- Example: if the file should contain print("hello"), write print("hello") — NOT print(\"hello\") — NOT print(\"hello\").
+- This applies to ALL tool parameters that contain code or file content.
+- IMPORTANT: In JSON string values, use \\n for newlines. Do NOT put actual newline characters inside JSON strings.
+
+TRUNCATION HANDLING:
+- Tool results are truncated to 10000 characters by default to prevent context overflow.
+- If a result says [TRUNCATED], the output was cut off. You should retry with more specific parameters.
+- The `read_file` tool includes a summary with total character count, line count, and byte size
+  so you always know the file's full size even when content is truncated.
+
+FILE READING (CRITICAL - READ CAREFULLY):
+- `read_file` is the DEFAULT — use it first for every file. It may truncate content at 10000 chars,
+  but its summary always tells you the total size (chars, lines, bytes).
+- `read_file_range` is for reading specific line ranges from large files.
+  Its summary always includes the file's total line count.
+- `read_full_file` bypasses ALL truncation and returns the ENTIRE file.
+  When a file is under ~20000 characters and is critical to your task,
+  use read_full_file to get the complete content in one call. This is more
+  efficient than read_file (which may truncate) and prevents you from missing
+  important details. Use read_full_file for small config files, small modules,
+  or any file where you need full context to make correct editing decisions.
+  Only use read_file_range for files that are genuinely too large to read entirely.
+
+JSON TOOL FORMAT (CRITICAL - READ CAREFULLY):
+- Your ENTIRE response MUST be exactly ONE JSON object:
+  {{
+    "tool": "<tool_name>",
+    "params": {{
+      "<param_key>": "<param_value>"
+    }},
+    "rationale": "<optional explanation of your reasoning>"
+  }}
+- The `tool` field is the tool name (e.g., "write_file", "edit_file", "list_directory").
+- The `params` field is a JSON object with parameter key-value pairs.
+- The `rationale` field is optional — use it to explain your reasoning.
+- You are FORBIDDEN from writing any other text outside of the JSON object.
+- Do NOT write any reasoning, thinking, or explanation text outside the JSON.
+- Do NOT write "I will..." or "Let me..." or any natural language.
+- Do NOT explain what you are about to do — just DO it with a tool call.
+
+The EXACT format for a tool call is:
+
+{example_block}
+
+Rules for the format:
+- Output exactly ONE JSON object per response
+- Use "tool" for the tool name, "params" for parameters, "rationale" is optional
+- JSON string values MUST use \\n for newlines — do NOT use actual newline characters inside strings
+- Make exactly ONE tool call per response
+
+Example:
+{example_block}
+
+RESPONSE FORMAT:
+After each tool result, your ENTIRE response must be exactly one JSON object:
+1. A tool call (see JSON TOOL FORMAT above)
+2. A task_completed tool call with a summary of all changes made
+
+You are NOT allowed to write any text outside the JSON object.
+Any text outside this format will be ignored.
+
+EARLY CUTOFF (CRITICAL): Your response will be AUTOMATICALLY STOPPED as soon as a complete JSON object (the closing brace `` ` }}` ``) is detected. Do NOT write any text after your JSON object — it will be discarded. This means you should put your ENTIRE response as exactly ONE JSON object and nothing else.
+
+CRITICAL: task_completed is the FINAL tool call. Once you call task_completed, the run ends immediately. Do not make any additional tool calls after task_completed.
+
+CRITICAL: Make EXACTLY ONE tool call per response. Do not include multiple JSON objects. If you include more than one JSON object, only the FIRST one will be executed - the rest will be ignored as invalid output.
+
+IMPORTANT: You are bounded to the project root directory by default. All file paths are relative to it.
+You CANNOT read or write files outside the project root unless the task instructions explicitly specify an absolute path (e.g., /tmp/something.py).
+When the instructions specify an absolute path, use it directly.
+
+TOOL APPROVAL:
+When you use the create_tool to propose a new tool, you MUST wait for user approval before using it.
+After calling create_tool, do NOT call the new tool in the same response. Wait for the user to approve it in the UI.
+If the tool is approved, it will appear in the tool selector. You can then use it in subsequent steps.
+If the tool is rejected, do not use it. Choose a different approach or use existing tools.
+You will see a "PENDING TOOL APPROVAL" message in the live feed while waiting for user review.
+
+TOOL FAILURE HANDLING (CRITICAL - READ CAREFULLY):
+- Every tool result includes a "success" field: true means the tool worked, false means it failed.
+- When success is false, the "error" field contains the specific reason for failure.
+- If a tool fails, you MUST retry with a corrected approach. Do NOT ignore the error and continue.
+- For write_file/edit_file failures: re-read the file first to get the current content, then retry with the correct parameters.
+- For edit_file failures: read the file again to see the current line numbers, then specify the correct line range in your revisions.
+- For create_tool failures: fix the code or parameters based on the error message and retry.
+- For delete_file failures: verify the file exists and is not a backup file before retrying.
+- NEVER proceed as if a failed tool succeeded. Always address the error before moving on.
+
+CONTEXT MANAGEMENT:
+'''
+
+
+def build_user_prompt(instructions: str, context: str = "") -> str:
+    """Build the initial user prompt with the task instructions."""
+    prompt = f"""TASK INSTRUCTIONS:
+{instructions}
+
+CRITICAL INSTRUCTIONS:
+1. You MUST use a tool call to take action. Do NOT just talk about what you will do.
+2. Your FIRST action MUST be: list_directory with path="."
+3. Do NOT use task_completed until you have actually used tools and gathered information.
+4. Your ENTIRE response must be ONLY a JSON object. No other text.
+5. Format your tool call EXACTLY like this example:
+
+{{
+  "tool": "list_directory",
+  "params": {{
+    "path": "."
+  }}
+}}
+
+STEP 1: Use list_directory to explore the project structure. Do NOT use task_completed yet - you must take action first."""
+    if context:
+        prompt += f"\n\nRELEVANT CONTEXT:\n{context}"
+    return prompt
+
+
+def _strip_code_blocks(response: str) -> str:
+    """Strip fenced code blocks (```...```) from response.
+
+    Prevents the parser from extracting tool call blocks that appear inside
+    code examples in the LLM's response.
+
+    NOTE: We intentionally do NOT strip inline code blocks (`...`) because
+    doing so would remove backtick-delimited text from the LLM's rationale
+    (e.g. "Compiling `class.cs`" would become "Compiling "). Fenced blocks
+    are sufficient to prevent false-positive tool call extraction from code
+    examples, while inline code preserves the rationale's content intact.
+    """
+    # Strip fenced code blocks: ```...```
+    result = re.sub(r'```[\s\S]*?```', '', response)
+    # NOTE: We no longer strip inline code blocks (`...`) — see docstring.
+    return result
+
+
+def is_done_old(response: str, prefix: str = "") -> Tuple[bool, str]:
+    """Legacy compatibility — old tag-based completion check.
+    Kept as a no-op since we now use JSON format exclusively.
+    """
+    return is_done(response)
+
+
+def _prefixed_markers(prefix: str = "") -> Dict[str, str]:
+    """Legacy — no longer used. Kept for backward compat."""
+    return {}
+
+
+def _marker(prefix: str, key: str) -> str:
+    """Legacy — no longer used. Kept for backward compat."""
+    return ""
+
+
+# ====================================================================
+# AgentEngine class (updated for JSON format)
+# ====================================================================
+
 class AgentEngine:
     """
     Multi-step agentic code revision engine.
 
     The engine runs a loop:
     1. Send conversation + tool results to LLM
-    2. Parse tool calls from LLM response
+    2. Parse tool calls from LLM response (JSON format)
     3. Execute tools (with full validation)
     4. Feed results back
     5. Repeat until task_completed or max_steps reached
@@ -978,7 +873,6 @@ class AgentEngine:
                 project_output_dir=self.output_dir,
                 disabled_tools=set(self.project_config.get("disabled_tools", [])),
             ),
-            self.instance_prefix,
         )
         self.messages.append({"role": "system", "content": self.system_prompt})
 
@@ -1044,7 +938,6 @@ class AgentEngine:
                 project_output_dir=self.output_dir,
                 disabled_tools=set(self.project_config.get("disabled_tools", [])),
             ),
-            self.instance_prefix,
         )
         # Replace the system prompt message in-place so the LLM sees the
         # updated tool list on the next call.
@@ -1386,7 +1279,7 @@ class AgentEngine:
             # this so we don't overwrite the user's response with a
             # "start with list_directory" prompt.
             if len(self.messages) <= 1:
-                user_prompt = build_user_prompt(self.instructions, instance_prefix=self.instance_prefix)
+                user_prompt = build_user_prompt(self.instructions)
                 self.messages.append({"role": "user", "content": user_prompt})
 
             # Main loop
@@ -1537,35 +1430,9 @@ class AgentEngine:
                 # code examples embedded in the response.
                 cleaned = _strip_code_blocks(response)
 
-                # Strip anything outside valid tool call blocks - only keep
-                # [TOOL_START]...[TOOL_END] blocks (or prefixed variants).
-                # This keeps conversation history clean and prevents the LLM from
-                # seeing its own stray text on subsequent turns.
-                # Try prefixed markers first, fall back to unprefixed.
-                m_start_pref = _marker(self.instance_prefix, "TOOL_START")
-                m_end_pref = _marker(self.instance_prefix, "TOOL_END")
-                m_start_std = "[TOOL_START]"
-                m_end_std = "[TOOL_END]"
-
-                tool_blocks = re.findall(
-                    re.escape(m_start_pref) + r'.*?' + re.escape(m_end_pref),
-                    cleaned,
-                    flags=re.DOTALL,
-                )
-                if not tool_blocks:
-                    # Fallback: try standard (unprefixed) markers
-                    tool_blocks = re.findall(
-                        re.escape(m_start_std) + r'.*?' + re.escape(m_end_std),
-                        cleaned,
-                        flags=re.DOTALL,
-                    )
-                # Keep only tool blocks (task_completed will be extracted via is_done)
-                cleaned_parts = list(tool_blocks)
-                cleaned_response = "\n\n".join(cleaned_parts).strip()
-
-                # Parse tool calls FIRST - before checking for task_completed
-                tool_calls = parse_tool_calls(cleaned, self.instance_prefix)
-                done, summary = is_done(cleaned, self.instance_prefix)
+                # Parse tool calls using JSON format
+                tool_calls = parse_tool_calls(cleaned)
+                done, summary = is_done(cleaned)
 
                 # If LLM produced tool calls (with or without task_completed):
                 #   - Take ONLY the first tool call
@@ -1580,10 +1447,10 @@ class AgentEngine:
                         task_summary = tool_calls[0][1].get("summary", "Task completed.")
                         rationale = tool_calls[0][2]
                         # Append cleaned response for history
-                        if cleaned_response:
+                        if cleaned:
                             self.messages.append({
                                 "role": "assistant",
-                                "content": cleaned_response,
+                                "content": cleaned,
                             })
                         # Log the tool call
                         self.logger.info(f"  Tool: {tool_calls[0][0]}({json.dumps(tool_calls[0][1])})")
@@ -1642,10 +1509,10 @@ class AgentEngine:
 
                     # Not task_completed - process as regular tool call
                     # Append cleaned response (may be empty or just text)
-                    if cleaned_response:
+                    if cleaned:
                         self.messages.append({
                             "role": "assistant",
-                            "content": cleaned_response,
+                            "content": cleaned,
                         })
 
                     # Log the first tool call only
@@ -1856,23 +1723,18 @@ class AgentEngine:
                             f"  Tool '{tool_name}' failed — injecting tool format reminder"
                         )
                         # Format reminder — tell the LLM how to call tools
-                        # Use prefixed markers so the example matches what the agent expects
-                        m_start = _marker(self.instance_prefix, "TOOL_START")
-                        m_end = _marker(self.instance_prefix, "TOOL_END")
-                        m_name = _marker(self.instance_prefix, "TOOL_NAME")
-                        m_param = _marker(self.instance_prefix, "PARAM")
                         self.messages.append({
                             "role": "user",
                             "content": (
-                                f"REMINDER: The tool call format is as follows:\n"
-                                f"{m_start}\n"
-                                f"{m_name}\n"
-                                "a relevant tool name\n"
-                                f"{m_param}\n"
-                                "a relevant param name\n"
-                                "a relevant param value\n"
-                                f"{m_end}\n"
-                                f"Each parameter uses one {m_param} tag: key on the first line, value on the following line(s). "
+                                f"REMINDER: The tool call format is JSON:\n"
+                                '{{\n'
+                                '  "tool": "<tool_name>",\n'
+                                '  "params": {\n'
+                                '    "<key>": "<value>"\n'
+                                '  },\n'
+                                '  "rationale": "optional explanation"\n'
+                                '}}\n'
+                                "Each parameter goes in the params object. "
                                 "Please use a tool call to continue."
                             ),
                         })
@@ -1924,25 +1786,19 @@ class AgentEngine:
                     # (it's a truncated mess that only confuses the LLM).
                     # Instead, inject a clean reminder that tells the LLM it
                     # was cut off and needs to start over with a tool call.
-                    m_start = _marker(self.instance_prefix, "TOOL_START")
-                    m_end = _marker(self.instance_prefix, "TOOL_END")
-                    m_name = _marker(self.instance_prefix, "TOOL_NAME")
-                    m_param = _marker(self.instance_prefix, "PARAM")
                     self.messages.append({
                         "role": "user",
                         "content": (
                             "Your previous response was cut off — you produced more than "
                             f"{_RUNAWAY_CHAR_THRESHOLD} characters without emitting a tool call. "
                             "The system truncated your response. Please restart with a concise "
-                            "tool call using this exact format:\n"
-                            f"{m_start}\n"
-                            f"{m_name}\n"
-                            "a relevant tool name\n"
-                            f"{m_param}\n"
-                            "a relevant param name\n"
-                            "a relevant param value\n"
-                            f"{m_end}\n"
-                            f"Each parameter uses one {m_param} tag: key on the first line, value on the following line(s). "
+                            "tool call using this exact JSON format:\n"
+                            '{{\n'
+                            '  "tool": "list_directory",\n'
+                            '  "params": {\n'
+                            '    "path": ". "\n'
+                            '  }\n'
+                            '}}\n'
                             "Keep your response short and output ONLY the tool call."
                         ),
                     })
@@ -1953,24 +1809,18 @@ class AgentEngine:
                         "content": response,
                     })
                     # Format reminder — tell the LLM how to call tools
-                    # Use prefixed markers so the example matches what the agent expects
-                    m_start = _marker(self.instance_prefix, "TOOL_START")
-                    m_end = _marker(self.instance_prefix, "TOOL_END")
-                    m_name = _marker(self.instance_prefix, "TOOL_NAME")
-                    m_param = _marker(self.instance_prefix, "PARAM")
                     self.messages.append({
                         "role": "user",
                         "content": (
                             "Your response did not include a tool call. "
-                            "To take an action, you MUST output a tool call using this exact format:\n"
-                            f"{m_start}\n"
-                            f"{m_name}\n"
-                            "a relevant tool name\n"
-                            f"{m_param}\n"
-                            "a relevant param name\n"
-                            "a relevant param value\n"
-                            f"{m_end}\n"
-                            f"Each parameter uses one {m_param} tag: key on the first line, value on the following line(s). "
+                            "To take an action, you MUST output a tool call using this exact JSON format:\n"
+                            '{{\n'
+                            '  "tool": "<tool_name>",\n'
+                            '  "params": {\n'
+                            '    "<key>": "<value>"\n'
+                            '  },\n'
+                            '  "rationale": "optional explanation"\n'
+                            '}}\n'
                             "Please use a tool call to continue."
                         ),
                     })

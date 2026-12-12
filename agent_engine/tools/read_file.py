@@ -1,4 +1,4 @@
-"""read_file tool - read file contents."""
+"""read_file tool - read file contents with line numbers."""
 import os
 from typing import Dict
 
@@ -6,10 +6,25 @@ from agent_engine.tools.base import BaseTool, ToolResult
 from agent_engine.security import ensure_under_root
 
 
+def _format_lines_with_numbers(content: str, start_line: int = 1) -> str:
+    """Format content with line numbers: ' 1 | line content' (starts at start_line)."""
+    lines = content.splitlines(True)  # keep line endings
+    if not lines:
+        return ""
+
+    total = start_line + len(lines) - 1
+    width = len(str(total))
+    result = []
+    for i, line in enumerate(lines, start_line):
+        result.append(f"{i:>{width}} | {line}")
+    return ''.join(result)
+
+
 class ReadFileTool(BaseTool):
     name = "read_file"
     description = (
-        "Read a file's contents. Results are truncated as needed by default — "
+        "Read a file's contents with line numbers. "
+        "Results are truncated as needed by default — "
         "the response summary includes the total character count, line count, and byte size "
         "so you know the file's full size. "
         "For large files, use read_file_range to read specific line ranges. "
@@ -35,7 +50,8 @@ class ReadFileTool(BaseTool):
         except (OSError, PermissionError) as e:
             return ToolResult(False, "", error=f"Cannot read file: {e}")
 
-        return ToolResult(True, content,
+        numbered = _format_lines_with_numbers(content)
+        return ToolResult(True, numbered,
                           summary=f"{len(content)} chars, {len(content.splitlines())} lines ({os.path.getsize(path)} bytes)")
 
     def _read_range(self, path: str, line_range_str: str) -> ToolResult:
@@ -57,5 +73,6 @@ class ReadFileTool(BaseTool):
         end = min(len(all_lines), end)
 
         content = ''.join(all_lines[start:end])
-        return ToolResult(True, content,
+        numbered = _format_lines_with_numbers(content, start_line=start + 1)
+        return ToolResult(True, numbered,
                           summary=f"Lines {start + 1}-{end} of {len(all_lines)} lines ({os.path.getsize(path)} bytes)")
