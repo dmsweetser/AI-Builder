@@ -40,8 +40,17 @@ class ReadFileRangeTool(BaseTool):
         except (ValueError, IndexError):
             return ToolResult(False, "", error=f"Invalid line_range format: '{line_range}'. Use 'start-end' (1-indexed, inclusive).")
 
-        start = max(0, start)
-        end = min(len(all_lines), end)
+        # Validate bounds
+        if start < 0:
+            start = 0
+        if end > len(all_lines):
+            end = len(all_lines)
+        if start >= len(all_lines):
+            return ToolResult(False, "", error=f"Start line {start + 1} is beyond the file's {len(all_lines)} lines. Read fewer lines or use a smaller range.")
+        if start >= end:
+            return ToolResult(False, "", error=f"Invalid range: start ({start + 1}) >= end ({end}). The file has {len(all_lines)} lines total. Use a valid range like '1-50'.")
+        if start == 0 and end == len(all_lines):
+            return ToolResult(False, "", error=f"Requested all {len(all_lines)} lines. For small files (<20000 chars), use read_full_file instead. For large files, use a smaller range.")
 
         content = ''.join(all_lines[start:end])
         return ToolResult(True, content,
