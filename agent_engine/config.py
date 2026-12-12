@@ -46,14 +46,6 @@ class EngineConfig:
         return val if val else os.getcwd()
 
     @staticmethod
-    def get_pending_tools_file() -> str:
-        """Return the global pending tools file path (app-level, not per-project).
-        
-        Legacy — pending tools are now per-project under aib_instance/<pid>/tools/pending/.
-        """
-        return ""
-
-    @staticmethod
     def get_log_file_path(root_dir: str = "") -> str:
         from agent_engine._paths import get_exe_dir
         return os.path.join(get_exe_dir(), "aib_instance", "output", "utility.log")

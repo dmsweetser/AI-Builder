@@ -1316,7 +1316,7 @@ class TestReloadApprovedTools(unittest.TestCase):
                 "instructions": "Test",
             }
             engine = AgentEngine(project_config)
-            old_prompt = engine.system_prompt
+            initial_prompt = engine.system_prompt
             with patch.object(engine, '_reload_project_tool_loader'):
                 engine.reload_approved_tools()
             self.assertIsNotNone(engine.system_prompt)

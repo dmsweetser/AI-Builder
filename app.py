@@ -906,33 +906,19 @@ def _run_engine_in_background(project_config, output_dir, step_callback=None, st
                     f"Review what was already done, then take the next appropriate action.\n\n"
                     f"TOOL FORMAT REMINDER\n"
                     f"=====================\n\n"
-                    f"Your ENTIRE response must be EXACTLY ONE of the following:\n\n"
-                    f"  OPTION 1 — A tool call:\n"
-                    f"    [TOOL_START]\n"
-                    f"    [TOOL_NAME]\n"
-                    f"    <tool_name>\n"
-                    f"    [PARAM]\n"
-                    f"    <param_key_1>\n"
-                    f"    <param_value_1>\n"
-                    f"    [PARAM]\n"
-                    f"    <param_key_2>\n"
-                    f"    <param_value_2>\n"
-                    f"    [TOOL_END]\n\n"
-                    f"  OPTION 2 — Signal completion:\n"
-                    f"    Use the task_completed tool with a summary:\n"
-                    f"    [TOOL_START]\n"
-                    f"    [TOOL_NAME]\n"
-                    f"    task_completed\n"
-                    f"    [PARAM]\n"
-                    f"    summary\n"
-                    f"    <your summary here>\n"
-                    f"    [TOOL_END]\n\n"
+                    f"Your ENTIRE response must be EXACTLY ONE JSON object:\n\n"
+                    f"  {{\n"
+                    f'    "tool": "<tool_name>",\n'
+                    f'    "params": {{\n'
+                    f'      "<key>": "<value>"\n'
+                    f"    }},\n"
+                    f'    "rationale": "optional explanation"\n'
+                    f"  }}\n\n"
                     f"IMPORTANT RULES:\n"
                     f"  • Do NOT write any other text.\n"
                     f"  • Do NOT explain what you will do — just act.\n"
                     f"  • Make EXACTLY ONE tool call per response.\n"
-                    f"  • If you include more than one [TOOL_START]...[TOOL_END] block,\n"
-                    f"    only the FIRST one will be executed."
+                    f"  • If you include more than one JSON object, only the FIRST one will be executed."
                 )
             })
             engine.messages = reconstructed_messages
@@ -1086,12 +1072,8 @@ def api_agent_inject():
                     step_error = step_result.get("error", "") if isinstance(step_result, dict) else ""
 
                     if step_tool == "llm_call":
-                        # LLM call step — the response is now persisted in the
+                        # LLM call step — the response is persisted in the
                         # step's result.content (written after the LLM call).
-                        # This avoids the old approach of reading
-                        # current_response.txt which only holds the latest
-                        # response and would duplicate the last response for
-                        # every llm_call step.
                         llm_response = step_content
                         if llm_response:
                             # Ensure role alternation: after system, first msg
@@ -1135,11 +1117,6 @@ def api_agent_inject():
                 engine.step_history = existing_steps
                 engine.step_count = step_count
 
-                from agent_engine.engine import _marker as _eng_marker
-                m_start = _eng_marker(engine.instance_prefix, "TOOL_START")
-                m_end = _eng_marker(engine.instance_prefix, "TOOL_END")
-                m_name = _eng_marker(engine.instance_prefix, "TOOL_NAME")
-                m_param = _eng_marker(engine.instance_prefix, "PARAM")
                 continuation_msg = (
                     f"[CONTINUATION] Your previous run was interrupted. "
                     f"The user has new instructions for you. "
@@ -1148,33 +1125,19 @@ def api_agent_inject():
                     f"Review what was already done, then take the next appropriate action.\n\n"
                     f"TOOL FORMAT REMINDER\n"
                     f"=====================\n\n"
-                    f"Your ENTIRE response must be EXACTLY ONE of the following:\n\n"
-                    f"  OPTION 1 — A tool call:\n"
-                    f"    {m_start}\n"
-                    f"    {m_name}\n"
-                    f"    <tool_name>\n"
-                    f"    {m_param}\n"
-                    f"    <param_key_1>\n"
-                    f"    <param_value_1>\n"
-                    f"    {m_param}\n"
-                    f"    <param_key_2>\n"
-                    f"    <param_value_2>\n"
-                    f"    {m_end}\n\n"
-                    f"  OPTION 2 — Signal completion:\n"
-                    f"    Use the task_completed tool with a summary:\n"
-                    f"    {m_start}\n"
-                    f"    {m_name}\n"
-                    f"    task_completed\n"
-                    f"    {m_param}\n"
-                    f"    summary\n"
-                    f"    <your summary here>\n"
-                    f"    {m_end}\n\n"
+                    f"Your ENTIRE response must be EXACTLY ONE JSON object:\n\n"
+                    f"  {{\n"
+                    f'    "tool": "<tool_name>",\n'
+                    f'    "params": {{\n'
+                    f'      "<key>": "<value>"\n'
+                    f"    }},\n"
+                    f'    "rationale": "optional explanation"\n'
+                    f"  }}\n\n"
                     f"IMPORTANT RULES:\n"
                     f"  • Do NOT write any other text.\n"
                     f"  • Do NOT explain what you will do — just act.\n"
                     f"  • Make EXACTLY ONE tool call per response.\n"
-                    f"  • If you include more than one {m_start}...{m_end} block,\n"
-                    f"    only the FIRST one will be executed."
+                    f"  • If you include more than one JSON object, only the FIRST one will be executed."
                 )
                 reconstructed_messages.append({
                     "role": "user",
@@ -1328,47 +1291,28 @@ def api_agent_inject():
             engine.step_history = existing_steps
             engine.step_count = step_count
 
-            from agent_engine.engine import _marker as _eng_marker
-            m_start = _eng_marker(engine.instance_prefix, "TOOL_START")
-            m_end = _eng_marker(engine.instance_prefix, "TOOL_END")
-            m_name = _eng_marker(engine.instance_prefix, "TOOL_NAME")
-            m_param = _eng_marker(engine.instance_prefix, "PARAM")
             continuation_msg = (
-                f"[CONTINUATION] Your previous run completed. "
-                f"The user has new instructions for you. "
-                f"Please continue working on the project with these new instructions:\n\n"
-                f"{instruction}\n\n"
-                f"Review what was already done, then take the next appropriate action.\n\n"
-                f"TOOL FORMAT REMINDER\n"
-                f"=====================\n\n"
-                f"Your ENTIRE response must be EXACTLY ONE of the following:\n\n"
-                f"  OPTION 1 — A tool call:\n"
-                f"    {m_start}\n"
-                f"    {m_name}\n"
-                f"    <tool_name>\n"
-                f"    {m_param}\n"
-                f"    <param_key_1>\n"
-                f"    <param_value_1>\n"
-                f"    {m_param}\n"
-                f"    <param_key_2>\n"
-                f"    <param_value_2>\n"
-                f"    {m_end}\n\n"
-                f"  OPTION 2 — Signal completion:\n"
-                f"    Use the task_completed tool with a summary:\n"
-                f"    {m_start}\n"
-                f"    {m_name}\n"
-                f"    task_completed\n"
-                f"    {m_param}\n"
-                f"    summary\n"
-                f"    <your summary here>\n"
-                f"    {m_end}\n\n"
-                f"IMPORTANT RULES:\n"
-                f"  • Do NOT write any other text.\n"
-                f"  • Do NOT explain what you will do — just act.\n"
-                f"  • Make EXACTLY ONE tool call per response.\n"
-                f"  • If you include more than one {m_start}...{m_end} block,\n"
-                f"    only the FIRST one will be executed."
-            )
+                    f"[CONTINUATION] Your previous run was interrupted. "
+                    f"The user has new instructions for you. "
+                    f"Please continue working on the project with these new instructions:\n\n"
+                    f"{instruction}\n\n"
+                    f"Review what was already done, then take the next appropriate action.\n\n"
+                    f"TOOL FORMAT REMINDER\n"
+                    f"=====================\n\n"
+                    f"Your ENTIRE response must be EXACTLY ONE JSON object:\n\n"
+                    f"  {{\n"
+                    f'    "tool": "<tool_name>",\n'
+                    f'    "params": {{\n'
+                    f'      "<key>": "<value>"\n'
+                    f"    }},\n"
+                    f'    "rationale": "optional explanation"\n'
+                    f"  }}\n\n"
+                    f"IMPORTANT RULES:\n"
+                    f"  • Do NOT write any other text.\n"
+                    f"  • Do NOT explain what you will do — just act.\n"
+                    f"  • Make EXACTLY ONE tool call per response.\n"
+                    f"  • If you include more than one JSON object, only the FIRST one will be executed."
+                )
             reconstructed_messages.append({
                 "role": "user",
                 "content": continuation_msg

@@ -138,11 +138,9 @@ class ToolRegistry:
     def reload_approved_tools(self):
         """Reload project-local tools and rebuild system prompt.
 
-        Alias for reload_project_tools() — kept for backward compatibility
-        with existing code and tests that call this method name.
+        This is a no-op at the registry level; individual engines call
+        reload_approved_tools() which delegates to _reload_project_tool_loader().
         """
-        # This is a no-op at the registry level; individual engines call
-        # reload_approved_tools() which delegates to _reload_project_tool_loader()
         pass
 
     # ------------------------------------------------------------------

@@ -20,7 +20,7 @@ from unittest.mock import patch, MagicMock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from agent_engine.engine import (
-    AgentEngine, parse_tool_calls, is_done, _prefixed_markers,
+    AgentEngine, parse_tool_calls, is_done,
     _strip_code_blocks,
 )
 from agent_engine.tools import get_registry, _reset_registry, ToolRegistry

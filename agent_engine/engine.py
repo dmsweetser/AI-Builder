@@ -765,21 +765,7 @@ def _strip_code_blocks(response: str) -> str:
     return result
 
 
-def is_done_old(response: str, prefix: str = "") -> Tuple[bool, str]:
-    """Legacy compatibility — old tag-based completion check.
-    Kept as a no-op since we now use JSON format exclusively.
-    """
-    return is_done(response)
 
-
-def _prefixed_markers(prefix: str = "") -> Dict[str, str]:
-    """Legacy — no longer used. Kept for backward compat."""
-    return {}
-
-
-def _marker(prefix: str, key: str) -> str:
-    """Legacy — no longer used. Kept for backward compat."""
-    return ""
 
 
 # ====================================================================
@@ -808,20 +794,15 @@ class AgentEngine:
         self.job_id = project_config.get("job_id", str(int(time.time() * 1000)))
 
         # Generate a unique instance prefix for this agent run using epoch ticks.
-        # This prefix is prepended to ALL tool format markers ([TOOL_START],
-        # [TOOL_NAME], [PARAM], etc.) and tool names.
-        # When the agent reads its own source code, tool call blocks in the code
-        # use unprefixed markers (e.g. [TOOL_NAME]\nlist_directory), so the parser
-        # won't extract them as tool calls because it expects the prefixed form
-        # (e.g. [<prefix>_TOOL_NAME]\nlist_directory). This prevents the agent from
-        # executing its own tool call syntax when reviewing/creating code.
+        # This prefix is prepended to tool names to ensure uniqueness across
+        # concurrent agent runs.
         self.instance_prefix = project_config.get("id", "")
         # Generate a default epoch-based prefix if none was provided
         if not self.instance_prefix:
             self.instance_prefix = f"{int(time.time()):08d}"
 
         # Use caller-provided output_dir (from UI) to ensure consistent
-        # aib_instance/<pid>/output/ path for both agent_engine and legacy modes.
+        # aib_instance/<pid>/output/ path for the engine's output directory.
         if output_dir:
             self.output_dir = output_dir
         else:
@@ -969,12 +950,6 @@ class AgentEngine:
                 get_exe_dir(),
                 "aib_instance", project_id, "project.json"
             )
-            # Also check the app-level projects file for backward compat
-            if not os.path.exists(projects_file):
-                projects_file = os.path.join(
-                    get_exe_dir(),
-                    "aib_instance", "projects", f"{project_id}.json"
-                )
             if not os.path.exists(projects_file):
                 return
 
@@ -984,16 +959,16 @@ class AgentEngine:
             for p in projects:
                 if p.get("id") == project_id:
                     # Check if any relevant settings changed
-                    old_root = self.project_config.get("rootDirectory", "")
-                    old_instructions = self.project_config.get("instructions", "")
+                    previous_root = self.project_config.get("rootDirectory", "")
+                    previous_instructions = self.project_config.get("instructions", "")
 
                     new_root = p.get("rootDirectory", "")
                     new_instructions = p.get("instructions", "")
 
-                    if new_root and new_root != old_root:
+                    if new_root and new_root != previous_root:
                         self.root_dir = new_root
                         self.project_config["rootDirectory"] = new_root
-                    if new_instructions and new_instructions != old_instructions:
+                    if new_instructions and new_instructions != previous_instructions:
                         self.instructions = new_instructions
                         self.project_config["instructions"] = new_instructions
                     break
@@ -1234,13 +1209,11 @@ class AgentEngine:
         return entry
 
     def _persist_step(self, step_num: int, step_data: Dict[str, Any]) -> None:
-        """Write a step record to steps.jsonl for logging/observability only.
+        """Write a step record to steps.jsonl for logging/observability.
 
         The authoritative step history is in-memory (self.step_history) and
-        in the JobStateRepository.  The individual step NNN.json files have
-        been removed — only the JSONL log is kept for backward compat.
+        in the JobStateRepository.
         """
-        # Write to the legacy steps.jsonl for backward compat
         try:
             with open(self.step_log_file, 'a', encoding='utf-8') as f:
                 f.write(json.dumps(step_data, ensure_ascii=False) + '\n')
@@ -1400,8 +1373,7 @@ class AgentEngine:
                     response = llm_result["content"]
                     # Persist the LLM response content in the step entry so
                     # inject/continuation can reconstruct the full conversation
-                    # without depending on current_response.txt (which only
-                    # holds the latest response).
+                    # directly from step history.
                     llm_entry["result"]["content"] = response
                     # Update the persisted step on disk with the response
                     self._persist_step(self.step_count, llm_entry)
