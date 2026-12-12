@@ -28,6 +28,43 @@ def _estimate_tokens(text: str) -> int:
     return max(1, len(text) // 4)
 
 
+def _has_complete_json_object(text: str) -> bool:
+    """Check if text contains a complete top-level JSON object.
+
+    Tracks brace depth and string state to avoid false positives from
+    '}' characters inside strings or nested objects. Returns True only
+    when a complete JSON object (depth returns to 0) is present.
+    """
+    depth = 0
+    in_string = False
+    escape_next = False
+    for ch in text:
+        if escape_next:
+            escape_next = False
+            continue
+        if in_string:
+            if ch == '\\':
+                escape_next = True
+            elif ch == '"':
+                in_string = False
+        else:
+            if ch == '"':
+                in_string = True
+            elif ch == '{':
+                depth += 1
+            elif ch == '}':
+                depth -= 1
+                if depth == 0:
+                    return True
+            elif ch == '[':
+                depth += 1  # Track arrays at top level too
+            elif ch == ']':
+                depth -= 1
+                if depth == 0:
+                    return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # Runaway-token guard: if the LLM produces more than this many chars without
 # emitting a tool-call marker, the response is truncated and the engine will
@@ -138,6 +175,7 @@ class LLMClient:
             "model": model_name,
             "messages": openai_messages,
             "stream": True,
+            "max_tokens": 8192,  # Limit response length to prevent truncation
         }
         # Stop the model from generating after a complete JSON tool call block.
         # The LLM is told in the system prompt it will be cut off after
@@ -258,7 +296,9 @@ class LLMClient:
                                 # Early cutoff: if a complete JSON tool call is present,
                                 # stop reading the stream — the model has finished its
                                 # response and will be stopped by the `stop` parameter.
-                                if '}' in content:
+                                # Use brace-depth tracking to avoid truncating on nested
+                                # closing braces (e.g., inside edit_file revision content).
+                                if _has_complete_json_object(content):
                                     break
                                 # Runaway guard: watch for the START of a tool call.
                                 # If the model produces more than the threshold without
@@ -359,26 +399,54 @@ def _extract_json_objects(text: str) -> List[str]:
 
         return None
 
-    def _validate_no_newlines_in_strings(obj_text: str) -> bool:
-        """Check that no JSON string value contains actual newline characters."""
+    def _sanitize_newlines_in_strings(obj_text: str) -> Optional[str]:
+        """Replace actual newlines inside JSON strings with \\n escape.
+
+        The LLM sometimes emits actual newline characters inside JSON string
+        values (e.g. inside file content).  This function walks the string
+        character-by-character, tracking whether we're inside a JSON string,
+        and replaces any real newline with the two-character sequence \\n so
+        the result is valid JSON that json.loads() can parse.
+
+        Returns the sanitized string, or None if the JSON is structurally
+        broken (unmatched braces/strings) and cannot be salvaged.
+        """
+        result = []
         i = 0
         in_string = False
         while i < len(obj_text):
             ch = obj_text[i]
             if in_string:
                 if ch == '\\':
-                    i += 2
+                    # Escaped character — copy the backslash and the next char
+                    result.append(ch)
+                    i += 1
+                    if i < len(obj_text):
+                        result.append(obj_text[i])
+                    i += 1
                     continue
                 elif ch == '"':
                     in_string = False
+                    result.append(ch)
                 elif ch == '\n':
-                    # Actual newline inside a JSON string — invalid
-                    return False
+                    # Replace actual newline with escaped \n
+                    result.append('\\n')
+                elif ch == '\r':
+                    # Also handle carriage returns
+                    result.append('\\r')
+                elif ch == '\t':
+                    # Replace actual tab with escaped \t
+                    result.append('\\t')
+                else:
+                    result.append(ch)
             else:
                 if ch == '"':
                     in_string = True
+                    result.append(ch)
+                else:
+                    result.append(ch)
             i += 1
-        return True
+        return ''.join(result)
 
     objects = []
     i = 0
@@ -387,9 +455,11 @@ def _extract_json_objects(text: str) -> List[str]:
             end = _find_json_end_iterative(text, i)
             if end is not None:
                 candidate = text[i:end + 1]
-                # Validate: no actual newlines inside JSON strings
-                if _validate_no_newlines_in_strings(candidate):
-                    objects.append(candidate)
+                # Sanitize: replace actual newlines inside JSON strings with \n
+                # so json.loads() can parse the result
+                sanitized = _sanitize_newlines_in_strings(candidate)
+                if sanitized is not None:
+                    objects.append(sanitized)
                 i = end + 1
             else:
                 i += 1

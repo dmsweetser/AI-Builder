@@ -502,8 +502,15 @@ def _run_engine_for_project(project_config: Dict[str, Any], output_dir: str):
 
 
 def run_with_agent_engine(project_config: Dict[str, Any], output_dir: str = None,
-                          stop_event=None, terminated_event=None) -> Dict[str, Any]:
-    """Run the multi-step agentic engine (delegates to agent_engine)."""
+                          stop_event=None, terminated_event=None,
+                          skip_archive: bool = False) -> Dict[str, Any]:
+    """Run the multi-step agentic engine (delegates to agent_engine).
+
+    Args:
+        skip_archive: When True, skip archiving the output directory.
+            Used for continuation runs where preserving conversation history
+            is critical.
+    """
 
     if "job_id" not in project_config:
         project_config["job_id"] = str(int(time.time() * 1000))
@@ -513,7 +520,8 @@ def run_with_agent_engine(project_config: Dict[str, Any], output_dir: str = None
     if output_dir is None:
         pid = project_config.get("id", project_config.get("job_id", ""))
         output_dir = os.path.join(root_dir, "aib_instance", pid, "output")
-    _archive_output_dir(output_dir)
+    if not skip_archive:
+        _archive_output_dir(output_dir)
 
     # Write instructions to file
     instructions_file = os.path.join(output_dir, "instructions.txt")
@@ -616,11 +624,6 @@ def api_send_message(chat_id):
     try:
         with open(chat_path, "r", encoding="utf-8") as f:
             chat_data = json.load(f)
-
-        last_user = chat_data["messages"][-1] if chat_data["messages"] else None
-        if (last_user and last_user.get("role") == "user" and
-                last_user.get("content") == message and last_user.get("image") == image_data):
-            chat_data["messages"].pop()
 
         msg_entry = {"role": "user", "content": message}
         if image_data:
@@ -822,7 +825,8 @@ def api_save_settings():
 # --- Agent Routes ---
 
 def _run_engine_in_background(project_config, output_dir, step_callback=None, stop_event=None,
-                               prev_step_history=None, continue_from_job=None, project_id=None):
+                               prev_step_history=None, continue_from_job=None, project_id=None,
+                               terminated_event=None):
     """Run the engine in a background thread. Used by tool approval resume."""
     from agent_engine import AgentEngine, run_with_stop_event
 
@@ -833,7 +837,8 @@ def _run_engine_in_background(project_config, output_dir, step_callback=None, st
 
     try:
         engine = AgentEngine(project_config, output_dir=output_dir,
-                             step_callback=step_callback, stop_event=stop_event)
+                             step_callback=step_callback, stop_event=stop_event,
+                             terminated=terminated_event)
         engine.reload_approved_tools()
 
         if prev_step_history:
@@ -1021,6 +1026,9 @@ def api_agent_inject():
 
         def _continue_engine():
             engine_stop = threading.Event()
+            # Share the terminated event so this engine can be interrupted
+            # by future injects (the handler cleared it before starting).
+            terminated = threading.Event()
             try:
                 # Acquire the project lock so only one engine runs per project.
                 proj_lock.acquire()
@@ -1031,7 +1039,8 @@ def api_agent_inject():
                 cont_config["output_dir"] = output_dir
 
                 from agent_engine import AgentEngine
-                engine = AgentEngine(cont_config, output_dir=output_dir, stop_event=engine_stop)
+                engine = AgentEngine(cont_config, output_dir=output_dir,
+                                     stop_event=engine_stop, terminated=terminated)
 
                 # --- Preserve existing conversation history ---
                 # Read step history from the existing steps.jsonl so we
@@ -1150,6 +1159,7 @@ def api_agent_inject():
                 with _running_engines_lock:
                     _running_engines[project_id] = {
                         "engine_stop": engine_stop,
+                        "terminated": terminated,
                         "project_config": cont_config,
                         "output_dir": output_dir,
                     }
@@ -1191,9 +1201,11 @@ def api_agent_inject():
     proj_lock = _get_project_lock(project_id)
 
     engine_stop = threading.Event()
+    terminated = threading.Event()
     with _running_engines_lock:
         _running_engines[project_id] = {
             "engine_stop": engine_stop,
+            "terminated": terminated,
             "project_config": cont_config,
             "output_dir": output_dir,
         }
@@ -1205,7 +1217,8 @@ def api_agent_inject():
         proj_lock.acquire()
         try:
             from agent_engine import AgentEngine
-            engine = AgentEngine(cont_config, output_dir=output_dir, stop_event=engine_stop)
+            engine = AgentEngine(cont_config, output_dir=output_dir,
+                                 stop_event=engine_stop, terminated=terminated)
 
             # --- Preserve existing conversation history ---
             # Read step history from the existing steps.jsonl so we
@@ -1444,6 +1457,14 @@ def _find_project_and_resume_engine(project_output_dir, tool_name):
         logging.warning(f"No project found for output_dir {project_output_dir}")
         return
 
+    # Get the terminated_event from the running engine so the resumed engine
+    # can be interrupted if the user injects new instructions.
+    terminated_event = None
+    with _running_engines_lock:
+        ei = _running_engines.get(project_config.get("id"))
+        if ei:
+            terminated_event = ei.get("terminated")
+
     def resume_callback(event):
         pass
 
@@ -1456,6 +1477,7 @@ def _find_project_and_resume_engine(project_output_dir, tool_name):
                 step_callback=resume_callback,
                 stop_event=None,
                 project_id=project_config.get("id"),
+                terminated_event=terminated_event,
             )
             logging.info(f"Engine resumed successfully after tool approval: {tool_name}")
         except Exception as e:
@@ -1610,10 +1632,10 @@ def api_project_response(pid):
     if os.path.exists(response_file):
         try:
             with open(response_file, 'r', encoding='utf-8') as f:
-                return f.read()
+                return jsonify({"response": f.read()})
         except Exception as e:
             return jsonify({"error": str(e)}), 500
-    return ""
+    return jsonify({"response": ""})
 
 
 # --- View Page Route ---

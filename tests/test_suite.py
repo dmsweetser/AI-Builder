@@ -90,10 +90,13 @@ class TestJsonParserEdgeCases(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1]['content'], 'line1\nline2')
 
-    def test_json_with_literal_newline_rejected(self):
+    def test_json_with_literal_newline_sanitized(self):
+        """LLM may emit actual newlines in JSON strings — parser should sanitize them."""
         response = '{"tool": "write_file", "params": {"path": "t.txt", "content": "line1\nline2"}}'
         calls = parse_tool_calls(response)
-        self.assertEqual(len(calls), 0)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], 'write_file')
+        self.assertEqual(calls[0][1]['content'], 'line1\nline2')
 
     def test_json_with_colon_in_value(self):
         response = json.dumps({"tool": "write_file", "params": {"content": "url: http://example.com"}})

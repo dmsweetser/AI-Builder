@@ -14,7 +14,7 @@ class ListDirectoryDeepTool(BaseTool):
         "Returns relative paths with type (file/directory) and size. "
         "depth parameter: how many levels deep to traverse (default 2)."
     )
-    parameters = {"path": "string", "depth": "string"}
+    parameters = {"path": "string", "depth": "string|int"}
 
     def execute(self, params: Dict[str, str]) -> ToolResult:
         path = ensure_under_root(params["path"], self.root_dir)

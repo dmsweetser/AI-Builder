@@ -100,6 +100,8 @@ def validate_tool_params(params: dict, schema: dict) -> dict:
 
     Parameters with a 'string?' type are optional — they will be included
     in the result only if the caller provided them.
+
+    Type aliases like "string|int" accept either type.
     """
     # Convert JSON Schema format to simple format if needed
     if _is_json_schema(schema):
@@ -118,8 +120,12 @@ def validate_tool_params(params: dict, schema: dict) -> dict:
                 continue
             raise ToolError(f"Missing required parameter: {key}")
         val = params[key]
-        if expected_type == "string" and not isinstance(val, str):
-            raise ToolError(f"Parameter '{key}' must be a string, got {type(val).__name__}")
+        # Handle type alternatives like "string|int"
+        type_options = [t.strip() for t in expected_type.split("|")]
+        if "string" in type_options and not isinstance(val, str):
+            # Allow numeric types only if "int" or "float" is also in the type options
+            if not (isinstance(val, (int, float)) and ("int" in type_options or "float" in type_options)):
+                raise ToolError(f"Parameter '{key}' must be a string, got {type(val).__name__}")
         result[key] = val
     return result
 
