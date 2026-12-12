@@ -176,7 +176,6 @@ def init_directories():
     os.makedirs(_AIB_INSTANCE, exist_ok=True)
     os.makedirs(CHATS_DIR, exist_ok=True)
     os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
-    os.makedirs(os.path.join(_AIB_INSTANCE, "output"), exist_ok=True)
 
 # --- Project Lock ---
 _project_lock = threading.RLock()

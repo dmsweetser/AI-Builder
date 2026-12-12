@@ -355,112 +355,52 @@ class LLMClient:
 # JSON tool call parser
 # ====================================================================
 
-def _extract_json_objects(text: str) -> List[str]:
-    """Extract top-level JSON objects from text with string-aware parsing.
+def _find_json_objects(text: str) -> List[str]:
+    """Find all top-level JSON objects in text.
 
-    Tracks whether we're inside a JSON string to avoid miscounting braces.
-    Also rejects JSON strings that contain actual newline characters
-    (JSON requires \\n escape for newlines inside strings).
-
-    Handles both raw JSON and markdown-wrapped code blocks (```json ... ```).
-    Returns a list of JSON string fragments.
+    Strips markdown code blocks, then uses brace-depth tracking with
+    string awareness to locate complete JSON objects.
     """
-    # Strip markdown code blocks first
+    # Strip markdown code blocks
     text = re.sub(r'```(?:json)?\s*([\s\S]*?)```', r'\1', text)
 
-    def _find_json_end_iterative(text: str, start: int) -> Optional[int]:
-        """Iteratively find the end of a JSON object starting at 'start'.
-
-        Tracks string state and brace depth simultaneously.
-        Returns the index of the closing '}', or None if unmatched.
-        """
-        i = start
-        depth = 0
-        in_string = False
-        while i < len(text):
-            ch = text[i]
-
-            if in_string:
-                if ch == '\\':
-                    i += 2  # skip escaped character
-                    continue
-                elif ch == '"':
-                    in_string = False
-            else:
-                if ch == '"':
-                    in_string = True
-                elif ch == '{':
-                    depth += 1
-                elif ch == '}':
-                    depth -= 1
-                    if depth == 0:
-                        return i
-            i += 1
-
-        return None
-
-    def _sanitize_newlines_in_strings(obj_text: str) -> Optional[str]:
-        """Replace actual newlines inside JSON strings with \\n escape.
-
-        The LLM sometimes emits actual newline characters inside JSON string
-        values (e.g. inside file content).  This function walks the string
-        character-by-character, tracking whether we're inside a JSON string,
-        and replaces any real newline with the two-character sequence \\n so
-        the result is valid JSON that json.loads() can parse.
-
-        Returns the sanitized string, or None if the JSON is structurally
-        broken (unmatched braces/strings) and cannot be salvaged.
-        """
-        result = []
-        i = 0
-        in_string = False
-        while i < len(obj_text):
-            ch = obj_text[i]
-            if in_string:
-                if ch == '\\':
-                    # Escaped character — copy the backslash and the next char
-                    result.append(ch)
-                    i += 1
-                    if i < len(obj_text):
-                        result.append(obj_text[i])
-                    i += 1
-                    continue
-                elif ch == '"':
-                    in_string = False
-                    result.append(ch)
-                elif ch == '\n':
-                    # Replace actual newline with escaped \n
-                    result.append('\\n')
-                elif ch == '\r':
-                    # Also handle carriage returns
-                    result.append('\\r')
-                elif ch == '\t':
-                    # Replace actual tab with escaped \t
-                    result.append('\\t')
-                else:
-                    result.append(ch)
-            else:
-                if ch == '"':
-                    in_string = True
-                    result.append(ch)
-                else:
-                    result.append(ch)
-            i += 1
-        return ''.join(result)
-
-    objects = []
+    objects: List[str] = []
     i = 0
-    while i < len(text):
+    n = len(text)
+
+    while i < n:
         if text[i] == '{':
-            end = _find_json_end_iterative(text, i)
-            if end is not None:
-                candidate = text[i:end + 1]
-                # Sanitize: replace actual newlines inside JSON strings with \n
-                # so json.loads() can parse the result
-                sanitized = _sanitize_newlines_in_strings(candidate)
-                if sanitized is not None:
-                    objects.append(sanitized)
-                i = end + 1
+            depth = 0
+            in_string = False
+            escape = False
+            start = i
+
+            while i < n:
+                ch = text[i]
+
+                if in_string:
+                    if escape:
+                        escape = False
+                        i += 1
+                        continue
+                    if ch == '\\':
+                        escape = True
+                        i += 1
+                        continue
+                    if ch == '"':
+                        in_string = False
+                else:
+                    if ch == '"':
+                        in_string = True
+                    elif ch == '{':
+                        depth += 1
+                    elif ch == '}':
+                        depth -= 1
+                        if depth == 0:
+                            objects.append(text[start:i + 1])
+                            i += 1
+                            break
+                i += 1
             else:
                 i += 1
         else:
@@ -469,30 +409,89 @@ def _extract_json_objects(text: str) -> List[str]:
     return objects
 
 
+def _try_parse_json(text: str) -> Optional[dict]:
+    """Try to parse text as JSON with tolerant fallbacks.
+
+    Strategies (in order):
+      1. Standard json.loads
+      2. Fix trailing commas (", }" -> " }")
+      3. Fix single quotes to double quotes
+      4. Replace actual newlines inside strings with \\n escape
+    """
+    # 1. Standard parse
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    # 2. Fix trailing commas
+    fixed = re.sub(r',\s*}', '}', text)
+    try:
+        return json.loads(fixed)
+    except json.JSONDecodeError:
+        pass
+
+    # 3. Fix single quotes (only when no double-quoted strings with
+    #    embedded single quotes exist)
+    if "'" in text and '"' not in text:
+        fixed = text.replace("'", '"')
+        try:
+            return json.loads(fixed)
+        except json.JSONDecodeError:
+            pass
+
+    # 4. Replace actual newlines/tabs inside strings with \\n / \\t escapes
+    result: List[str] = []
+    i = 0
+    in_string = False
+    escape = False
+    while i < len(text):
+        ch = text[i]
+        if in_string:
+            if escape:
+                escape = False
+                result.append(ch)
+            elif ch == '\\':
+                escape = True
+                result.append(ch)
+            elif ch == '"':
+                in_string = False
+                result.append(ch)
+            elif ch == '\n':
+                result.append('\\n')
+            elif ch == '\r':
+                result.append('\\r')
+            elif ch == '\t':
+                result.append('\\t')
+            else:
+                result.append(ch)
+        else:
+            if ch == '"':
+                in_string = True
+                result.append(ch)
+            else:
+                result.append(ch)
+        i += 1
+
+    try:
+        return json.loads(''.join(result))
+    except json.JSONDecodeError:
+        pass
+
+    return None
+
+
 def parse_tool_calls(response: str) -> List[Tuple[str, Dict[str, str], Optional[str]]]:
     """Parse tool calls from LLM response using JSON format.
 
-    Expected format:
-    ```json
-    {
-      "tool": "write_file",
-      "params": {
-        "path": "src/hello.py",
-        "content": "file content here"
-      },
-      "rationale": "Optional explanation"
-    }
-    ```
-
     Returns a list of (tool_name, params_dict, rationale_or_None) tuples.
     """
-    json_strs = _extract_json_objects(response)
+    json_strs = _find_json_objects(response)
 
-    calls = []
+    calls: List[Tuple[str, Dict[str, str], Optional[str]]] = []
     for js in json_strs:
-        try:
-            obj = json.loads(js)
-        except json.JSONDecodeError:
+        obj = _try_parse_json(js)
+        if obj is None:
             continue
 
         tool_name = obj.get("tool", "")
@@ -519,12 +518,11 @@ def is_done(response: str) -> Tuple[bool, str]:
     Returns:
         (True, summary) if task_completed was found, (False, "") otherwise.
     """
-    json_strs = _extract_json_objects(response)
+    json_strs = _find_json_objects(response)
 
     for js in json_strs:
-        try:
-            obj = json.loads(js)
-        except json.JSONDecodeError:
+        obj = _try_parse_json(js)
+        if obj is None:
             continue
 
         if obj.get("tool") == "task_completed":
