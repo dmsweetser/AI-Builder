@@ -6,7 +6,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AI Builder — View</title>
     <link rel="stylesheet" href="/static/styles.css">
-    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
     <style>
         body {
             margin: 0;
@@ -404,23 +403,6 @@
                     resultDiv.textContent = 'Waiting for input...';
                 }
                 entry.appendChild(resultDiv);
-            } else if (step.tool === 'format_retry') {
-                entry.classList.add('llm-step');
-                const toolDiv = document.createElement('div');
-                toolDiv.className = 'step-tool';
-                toolDiv.style.color = 'var(--mc-gold)';
-                toolDiv.textContent = '⚠ Format reminder sent';
-                entry.appendChild(toolDiv);
-                const resultDiv = document.createElement('div');
-                resultDiv.className = 'step-result';
-                resultDiv.style.color = 'var(--mc-gold)';
-                const fmtContent = step.result ? step.result.content : '';
-                if (fmtContent) {
-                    resultDiv.innerHTML = formatStepContent(fmtContent);
-                } else {
-                    resultDiv.textContent = '';
-                }
-                entry.appendChild(resultDiv);
             } else {
                 const ok = step.result && step.result.success !== false;
                 entry.classList.add(ok ? 'success' : 'error');
@@ -491,11 +473,6 @@
 
         // Poll for updates
         async function pollView() {
-
-            var loadingScreen = document.getElementById("loading-screen");
-            if (loadingScreen) {
-                loadingScreen.style.display = "none";
-            }
 
             const [stepsData, statusData] = await Promise.all([
                 fetchProjectSteps(),

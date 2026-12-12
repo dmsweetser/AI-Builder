@@ -114,9 +114,7 @@ def _load_settings_unlocked():
     loaded.setdefault('custom_verify_ssl', False)
     loaded.setdefault('max_steps', 500)
     loaded.setdefault('timeout', 7200)
-    loaded.setdefault('max_context_tokens', 262144)
-    loaded.setdefault('max_output_tokens', 131072)
-    loaded.setdefault('max_tool_result_length', 2000)
+    loaded.setdefault('max_tool_result_length', 10000)
     loaded.setdefault('root_directory', "")
     loaded.setdefault('jd_cli_path', "")
     loaded.setdefault('java_home', "")
@@ -309,7 +307,6 @@ def api_create_project():
             "isArchived": False,
             "disabled_tools": [],
             "output_dir": output_dir,
-            "run_number": 0,
             "status": "idle",
         }
 
@@ -389,11 +386,6 @@ def api_run_project(pid):
     output_dir = project.get("output_dir", os.path.join(_AIB_INSTANCE, pid, "output"))
     os.makedirs(output_dir, exist_ok=True)
 
-    # Increment run number
-    project["run_number"] = project.get("run_number", 0) + 1
-    project["status"] = "running"
-    save_project(project)
-
     # Start the engine in a background thread
     t = threading.Thread(
         target=_run_engine_for_project,
@@ -403,7 +395,6 @@ def api_run_project(pid):
     t.start()
     return jsonify({
         "status": "running",
-        "run_number": project["run_number"],
         "output_dir": output_dir,
     })
 
@@ -476,10 +467,6 @@ def _run_engine_for_project(project_config: Dict[str, Any], output_dir: str):
 
     try:
         engine_stop = threading.Event()
-        # Shared terminated event: set by inject handler to immediately
-        # interrupt a running engine (even if blocked in the LLM HTTP
-        # request phase). Stored in _running_engines so the inject
-        # handler can access and set it.
         terminated_event = threading.Event()
         with _running_engines_lock:
             _running_engines[pid] = {
@@ -494,12 +481,11 @@ def _run_engine_for_project(project_config: Dict[str, Any], output_dir: str):
             stop_event=engine_stop, terminated_event=terminated_event,
         )
 
-        # Update project state
         project, _ = get_project(pid)
         if project:
             project["status"] = result.get("status", "completed")
             if project["status"] == "completed":
-                project["status"] = "idle"  # Back to idle after completion
+                project["status"] = "idle"
             save_project(project)
     except Exception as e:
         logging.error(f"Engine failed for project {pid}: {e}", exc_info=True)
@@ -812,13 +798,6 @@ def api_auto_chat():
         return jsonify({"created": True, "id": chat_id})
     return jsonify({"created": False, "id": chats[-1]})
 
-@app.route('/favicon.svg')
-def favicon():
-    return send_from_directory(
-        os.path.join(app.root_path, 'static'),
-        'favicon.svg',
-        mimetype='image/svg+xml'
-    )
 
 # --- Settings Routes ---
 @app.route("/api/settings", methods=["GET"])
@@ -838,16 +817,6 @@ def api_save_settings():
 
     save_settings(current)
     return jsonify({"status": "saved"})
-
-
-@app.route("/api/settings/reload", methods=["POST"])
-def api_reload_settings():
-    """Force reload settings from disk, bypassing cache."""
-    global settings_cache
-    with settings_lock:
-        settings_cache.clear()
-    settings = load_settings()
-    return jsonify({"status": "reloaded", "settings": settings})
 
 
 # --- Agent Routes ---
@@ -1433,13 +1402,6 @@ def api_agent_inject():
     return jsonify({"status": "injected", "continuation": True})
 
 
-@app.route("/api/agent/permission", methods=["POST"])
-def api_agent_permission():
-    """Deprecated: execute_python tool was removed."""
-    return jsonify({
-        "error": "The execute_python tool has been removed. Use create_tool instead.",
-        "suggestion": "Use the create_tool tool to propose a new tool, then approve it when requested by the agent.",
-    }), 410
 
 
 # --- Routes: Per-Project Tool Enable/Disable ---
@@ -1452,22 +1414,15 @@ def api_get_project_tools(pid):
     disabled_tools = project.get("disabled_tools", [])
     output_dir = project.get("output_dir", "")
     custom_tools = []
-    bash_tools = []
     if output_dir:
         try:
             loader = get_registry()._get_or_create_loader(output_dir)
             custom_tools = sorted(loader.get_tool_names())
         except Exception:
             pass
-        try:
-            bash_loader = get_registry()._get_or_create_bash_loader(output_dir)
-            bash_tools = sorted(bash_loader.get_tool_names())
-        except Exception:
-            pass
     return jsonify({
         "disabled_tools": disabled_tools,
         "custom_tools": custom_tools,
-        "bash_tools": bash_tools,
     })
 
 @app.route("/api/projects/<pid>/tools", methods=["POST"])
@@ -1546,10 +1501,7 @@ def _find_project_and_resume_engine(project_output_dir, tool_name):
         return
 
     def resume_callback(event):
-        try:
-            _log_app_event(f"Resume engine event: {event.get('type', 'unknown')} step={event.get('step', '')}")
-        except Exception:
-            pass
+        pass
 
     def resume_engine():
         try:
@@ -1614,73 +1566,6 @@ def api_delete_approved_tool(tool_name):
 
     registry = get_registry()
     result = registry.delete_project_tool(project_output_dir, tool_name)
-    return jsonify(result)
-
-
-# --- Routes: Bash Tools ---
-
-@app.route("/api/projects/<pid>/bash-tools", methods=["GET"])
-def api_get_bash_tools(pid):
-    """Get all bash tools for a project."""
-    project, _ = get_project(pid)
-    if not project:
-        return jsonify({"error": "Project not found"}), 404
-    output_dir = project.get("output_dir", "")
-    disabled_tools = project.get("disabled_tools", [])
-    registry = get_registry()
-    tools = registry.get_project_bash_tools(output_dir)
-    filtered = [t for t in tools if t["name"] not in disabled_tools]
-    return jsonify({"bash_tools": filtered})
-
-
-@app.route("/api/projects/<pid>/bash-tools", methods=["POST"])
-def api_create_bash_tool(pid):
-    """Create a new bash tool for a project (no parameters)."""
-    project, _ = get_project(pid)
-    if not project:
-        return jsonify({"error": "Project not found"}), 404
-    data = request.get_json(silent=True) or {}
-    output_dir = project.get("output_dir", "")
-    name = data.get("name", "")
-    description = data.get("description", "")
-    script_content = data.get("script_content", "")
-    if not name:
-        return jsonify({"error": "Tool name is required"}), 400
-    if not script_content:
-        return jsonify({"error": "Script content is required"}), 400
-
-    registry = get_registry()
-    result = registry.create_project_bash_tool(output_dir, name, description, script_content)
-    return jsonify(result)
-
-
-@app.route("/api/projects/<pid>/bash-tools/<tool_name>", methods=["PUT"])
-def api_edit_bash_tool(pid, tool_name):
-    """Edit an existing bash tool for a project."""
-    project, _ = get_project(pid)
-    if not project:
-        return jsonify({"error": "Project not found"}), 404
-    data = request.get_json(silent=True) or {}
-    output_dir = project.get("output_dir", "")
-    description = data.get("description", "")
-    script_content = data.get("script_content", "")
-    if not script_content:
-        return jsonify({"error": "Script content is required"}), 400
-
-    registry = get_registry()
-    result = registry.edit_project_bash_tool(output_dir, tool_name, description, script_content)
-    return jsonify(result)
-
-
-@app.route("/api/projects/<pid>/bash-tools/<tool_name>", methods=["DELETE"])
-def api_delete_bash_tool(pid, tool_name):
-    """Delete a bash tool for a project."""
-    project, _ = get_project(pid)
-    if not project:
-        return jsonify({"error": "Project not found"}), 404
-    output_dir = project.get("output_dir", "")
-    registry = get_registry()
-    result = registry.delete_project_bash_tool(output_dir, tool_name)
     return jsonify(result)
 
 
@@ -1761,7 +1646,6 @@ def api_project_status(pid):
     return jsonify({
         "pid": pid,
         "status": status,
-        "run_number": project.get("run_number", 0),
         "output_dir": output_dir,
         "pending_tools": pending_tools,
     })
@@ -1924,18 +1808,6 @@ def api_get_state():
 
 
 # --- App System Log ---
-_app_log = []
-_app_log_lock = threading.Lock()
-
-
-def _log_app_event(message):
-    """Log a system-level event (not product logs)."""
-    entry = {"ts": datetime.now().isoformat(), "msg": message}
-    with _app_log_lock:
-        _app_log.append(entry)
-        while len(_app_log) > 500:
-            _app_log.pop(0)
-
 
 def _find_available_port(start_port=5056, max_attempts=50):
     """Find next available port starting from start_port."""
@@ -1980,7 +1852,6 @@ _init_settings()
 # --- Start App ---
 if __name__ == '__main__':
     init_directories()
-    _log_app_event("App started")
 
     _server_port = _find_available_port()
 

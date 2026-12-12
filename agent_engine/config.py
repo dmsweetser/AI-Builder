@@ -114,16 +114,6 @@ class EngineConfig:
         return None
 
     @staticmethod
-    def get_max_context_tokens() -> int:
-        val = _settings_get("max_context_tokens", 0)
-        return int(val)
-
-    @staticmethod
-    def get_max_output_tokens() -> int:
-        val = _settings_get("max_output_tokens", 0)
-        return int(val)
-
-    @staticmethod
     def get_max_tool_result_length() -> int:
         val = _settings_get("max_tool_result_length", 10000)
         return int(val)

@@ -5,133 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AI Builder</title>
     <link rel="stylesheet" href="/static/styles.css">
-    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 </head>
-<body>
-    <!-- Minecraft Loading Screen -->
-    <div id="loading-screen">
-        <div class="reindeer-container">
-            <svg id="reindeer-svg" viewBox="0 0 200 220" width="180" height="200" xmlns="http://www.w3.org/2000/svg">
-                <!-- Side-profile bull reindeer facing right — wide palmate antlers -->
-                <!-- Back legs -->
-                <g fill="#6B4F10">
-                    <rect x="110" y="140" width="10" height="45" rx="5"/>
-                    <rect x="130" y="135" width="10" height="45" rx="5"/>
-                </g>
-                <!-- Back hooves -->
-                <g fill="#3A2A10">
-                    <rect x="109" y="180" width="12" height="6" rx="3"/>
-                    <rect x="129" y="175" width="12" height="6" rx="3"/>
-                </g>
-
-                <!-- Body -->
-                <ellipse cx="120" cy="115" rx="42" ry="40" fill="#6B4F10"/>
-                <!-- Belly highlight -->
-                <ellipse cx="125" cy="125" rx="28" ry="28" fill="#8B6914"/>
-
-                <!-- Neck -->
-                <path d="M85 100 Q75 80 65 60 Q60 50 65 45 L75 45 Q80 55 85 70 Z" fill="#6B4F10"/>
-
-                <!-- Front legs -->
-                <g fill="#6B4F10">
-                    <rect x="80" y="135" width="10" height="48" rx="5"/>
-                    <rect x="100" y="130" width="10" height="48" rx="5"/>
-                </g>
-                <!-- Front hooves -->
-                <g fill="#3A2A10">
-                    <rect x="79" y="178" width="12" height="6" rx="3"/>
-                    <rect x="99" y="173" width="12" height="6" rx="3"/>
-                </g>
-
-                <!-- Head -->
-                <ellipse cx="62" cy="55" rx="22" ry="20" fill="#6B4F10"/>
-                <!-- Snout -->
-                <ellipse cx="45" cy="60" rx="14" ry="10" fill="#8B6914"/>
-                <!-- Nose -->
-                <ellipse cx="35" cy="58" rx="5" ry="4" fill="#3A2A10"/>
-
-                <!-- Eye -->
-                <circle cx="55" cy="48" r="4" fill="#1A1A2E"/>
-                <circle cx="56" cy="46" r="1.5" fill="#FCDB05"/>
-
-                <!-- Ear -->
-                <ellipse cx="72" cy="38" rx="7" ry="11" fill="#6B4F10" transform="rotate(-15,72,38)"/>
-
-
-                <!-- Antlers (side view — one visible, one peeking behind) -->
-                <g stroke="#8B6914" stroke-width="4" stroke-linecap="round" fill="none">
-                    <!-- Main antler beam (visible) -->
-                    <path d="M68 40 L62 15 L50 5"/>
-                    <path d="M62 15 L70 8"/>
-                    <path d="M62 15 L55 28"/>
-                    <!-- Antler beam behind head (partially visible) -->
-                    <path d="M72 42 L78 20 L88 12" stroke-dasharray="4,3" opacity="0.5"/>
-                </g>
-
-                <!-- Mane / fur tuft -->
-                <path d="M78 60 Q72 75 78 90" stroke="#8B6914" stroke-width="3" fill="none" stroke-linecap="round"/>
-
-                <!-- Dewlap (bell) -->
-                <ellipse cx="58" cy="72" rx="10" ry="8" fill="#8B6914" opacity="0.7"/>
-
-                <!-- Tail -->
-                <ellipse cx="162" cy="105" rx="5" ry="8" fill="#8B6914"/>
-
-                <!-- Sparkle particles -->
-                <g id="sparkles">
-                    <circle cx="40" cy="20" r="2" fill="#FCDB05" opacity="0.8">
-                        <animate attributeName="opacity" values="0.8;0.2;0.8" dur="1.5s" repeatCount="indefinite"/>
-                        <animate attributeName="cy" values="20;15;20" dur="1.5s" repeatCount="indefinite"/>
-                    </circle>
-                    <circle cx="160" cy="15" r="2" fill="#4AEDDF" opacity="0.8">
-                        <animate attributeName="opacity" values="0.2;0.8;0.2" dur="2s" repeatCount="indefinite"/>
-                        <animate attributeName="cy" values="15;10;15" dur="2s" repeatCount="indefinite"/>
-                    </circle>
-                    <circle cx="45" cy="85" r="1.5" fill="#17DD62" opacity="0.6">
-                        <animate attributeName="opacity" values="0.6;0.1;0.6" dur="1.8s" repeatCount="indefinite"/>
-                    </circle>
-                    <circle cx="155" cy="75" r="1.5" fill="#FCDB05" opacity="0.6">
-                        <animate attributeName="opacity" values="0.1;0.6;0.1" dur="2.2s" repeatCount="indefinite"/>
-                    </circle>
-                    <circle cx="65" cy="8" r="2.5" fill="#4AEDDF" opacity="0.7">
-                        <animate attributeName="opacity" values="0.7;0.2;0.7" dur="1.3s" repeatCount="indefinite"/>
-                        <animate attributeName="cy" values="8;3;8" dur="1.3s" repeatCount="indefinite"/>
-                    </circle>
-                </g>
-            </svg>
-            <!-- CSS animation for gentle bounce -->
-            <style>
-                #reindeer-svg {
-                    animation: reindeer-bounce 2s ease-in-out infinite;
-                    filter: drop-shadow(0 4px 8px rgba(0,0,0,0.5));
-                    transform: scaleX(-1);
-                }
-                @keyframes reindeer-bounce {
-                    0%, 100% { transform: translateY(0) scaleX(-1); }
-                    50% { transform: translateY(-8px) scaleX(-1); }
-                }
-                #antlers {
-                    animation: antler-wiggle 3s ease-in-out infinite;
-                    transform-origin: 100px 55px;
-                }
-                @keyframes antler-wiggle {
-                    0%, 100% { transform: rotate(0deg); }
-                    25% { transform: rotate(-2deg); }
-                    75% { transform: rotate(2deg); }
-                }
-                .reindeer-container {
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    min-height: 200px;
-                }
-            </style>
-        </div>
-        <div class="loading-text">LOADING AI BUILDER...</div>
-        <div class="loading-bar-container">
-            <div class="loading-bar"></div>
-        </div>
-    </div>
 
     <div class="app-layout">
         <!-- Sidebar -->
@@ -228,35 +102,6 @@
                             <div id="details-tool-selector"></div>
                         </div>
 
-                        <!-- Bash Tools Section -->
-                        <div class="form-group" style="margin-top:20px; border-top:1px solid var(--border); padding-top:16px;">
-                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                                <label style="font-size:14px; font-weight:bold;">⚡ BASH TOOLS (project-local scripts)</label>
-                                <button type="button" class="btn btn-sm btn-primary" onclick="toggleBashToolForm()">+ NEW BASH TOOL</button>
-                            </div>
-                            <div id="bash-tools-list" style="margin-bottom:12px;">
-                                <div style="color:var(--text-muted); font-size:12px;">Loading bash tools...</div>
-                            </div>
-                            <div id="bash-tool-form-container" style="display:none; background:var(--muted); padding:12px; border-radius:6px;">
-                                <div style="margin-bottom:8px;">
-                                    <label style="font-size:12px;">Tool Name *</label>
-                                    <input type="text" id="bash-tool-name" placeholder="e.g., run_linter" style="width:100%; padding:6px; background:var(--bg-primary); border:1px solid var(--border); color:var(--text); border-radius:4px;">
-                                </div>
-                                <div style="margin-bottom:8px;">
-                                    <label style="font-size:12px;">Description *</label>
-                                    <input type="text" id="bash-tool-desc" placeholder="What does this tool do?" style="width:100%; padding:6px; background:var(--bg-primary); border:1px solid var(--border); color:var(--text); border-radius:4px;">
-                                </div>
-                                <div style="margin-bottom:8px;">
-                                    <label style="font-size:12px;">Script Body *</label>
-                                    <textarea id="bash-tool-script" rows="6" placeholder='echo "Processing..."' style="width:100%; padding:6px; background:var(--bg-primary); border:1px solid var(--border); color:var(--text); border-radius:4px; font-family:monospace; font-size:12px;"></textarea>
-                                </div>
-                                <div style="display:flex; gap:8px;">
-                                    <button type="button" class="btn btn-sm btn-success" onclick="createBashTool()">CREATE</button>
-                                    <button type="button" class="btn btn-sm btn-secondary" onclick="toggleBashToolForm()">CANCEL</button>
-                                </div>
-                            </div>
-                        </div>
-
                         <div class="form-actions">
                             <button type="button" class="btn btn-primary run-btn" id="details-run-btn" onclick="runProject(currentProjectId)">RUN AI BUILDER</button>
                             <button type="button" class="btn btn-info" id="details-live-btn" onclick="openViewInNewTab(currentProjectId)" style="display:none;">👁 VIEW</button>
@@ -283,11 +128,8 @@
                     <div id="chat-view" class="chat-view" style="display:none;">
                         <div id="chat-log" class="chat-log" role="log" aria-live="polite"></div>
                         <div class="chat-controls" id="chat-controls-container" style="display:none;">
-                            <div id="chat-image-preview" style="display:none; flex:1;"></div>
-                            <input type="file" id="chat-image-input" accept="image/*" style="display:none;" onchange="handleImageFile(this.files[0])"/>
-                            <textarea id="chat-input" placeholder="Type a message... (Ctrl+V to paste image)" rows="3"></textarea>
-                            <div style="display:flex; flex-direction:column; gap:4px;">
-                                <button class="btn btn-xs btn-secondary" onclick="triggerImageUpload()" title="Attach image">📎</button>
+                            <textarea id="chat-input" placeholder="Type a message..." rows="3"></textarea>
+                            <div style="display:flex; gap:4px; justify-content:flex-end;">
                                 <button class="btn btn-primary" id="send-chat-btn" onclick="sendChat()">SEND</button>
                             </div>
                         </div>
@@ -300,7 +142,6 @@
                 <div class="panel-header">
                     <h2>Settings</h2>
                     <div class="header-actions">
-                        <button class="btn btn-secondary" onclick="reloadSettingsFromDisk()">RELOAD FROM DISK</button>
                         <button class="btn btn-primary" onclick="saveSettings()">SAVE</button>
                     </div>
                 </div>
@@ -331,14 +172,6 @@
                         <div class="setting-row">
                             <label for="set-timeout">Timeout (seconds)</label>
                             <input type="number" id="set-timeout" name="timeout" value="7200">
-                        </div>
-                        <div class="setting-row">
-                            <label for="set-max-context-tokens">Max Context Tokens</label>
-                            <input type="number" id="set-max-context-tokens" name="max_context_tokens" value="262144">
-                        </div>
-                        <div class="setting-row">
-                            <label for="set-max-output-tokens">Max Output Tokens</label>
-                            <input type="number" id="set-max-output-tokens" name="max_output_tokens" value="131072">
                         </div>
                         <div class="setting-row">
                             <label for="set-max-tool-result-length">Max Tool Result Length</label>
@@ -377,29 +210,6 @@
             <h3>Incomplete Actions</h3>
             <div id="actions-modal-content" class="modal-body"></div>
             <button class="btn btn-secondary" onclick="closeActionsModal()">CLOSE</button>
-        </div>
-    </div>
-
-    <div id="root-path-confirmation-modal" class="modal" role="dialog">
-        <div class="modal-content">
-            <h3>Confirm Root Directory Change</h3>
-            <p>Are you sure you want to change the root directory? This will clear all run history.</p>
-            <div class="modal-actions">
-                <button class="btn btn-primary" onclick="confirmRootPathChangeProceed()">YES, CLEAR PATHS</button>
-                <button class="btn btn-secondary" onclick="cancelRootPathChange()">CANCEL</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Notification / Alert Modal -->
-    <div id="notification-modal" class="modal" role="dialog" aria-live="assertive">
-        <div class="modal-content notification-modal-content">
-            <div id="notification-icon" class="notification-icon"></div>
-            <h3 id="notification-title"></h3>
-            <div id="notification-body" class="notification-body"></div>
-            <div class="modal-actions">
-                <button class="btn btn-primary" id="notification-ok-btn" onclick="closeNotificationModal()">OK</button>
-            </div>
         </div>
     </div>
 

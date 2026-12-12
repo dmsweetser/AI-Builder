@@ -28,30 +28,6 @@ def _estimate_tokens(text: str) -> int:
     return max(1, len(text) // 4)
 
 
-def _trim_messages_to_context(messages: List[Dict[str, str]], system_prompt: str,
-                               max_tokens: int) -> List[Dict[str, str]]:
-    """Trim conversation history so total tokens stay within max_tokens.
-
-    Keeps system prompt + last N messages.  max_tokens==0 means unlimited.
-    Only trims when the total actually exceeds the budget.
-    """
-    if max_tokens <= 0:
-        return messages
-
-    system_tokens = _estimate_tokens(system_prompt)
-
-    # Start with all messages, trim from the beginning (oldest) until we fit
-    trimmed = list(messages)
-    while len(trimmed) > 1:  # keep at least the system prompt
-        total = system_tokens + sum(_estimate_tokens(m.get("content", "")) for m in trimmed[1:])
-        if total <= max_tokens:
-            break
-        # Remove the oldest non-system message (index 1)
-        trimmed.pop(1)
-
-    return trimmed
-
-
 # ---------------------------------------------------------------------------
 # Runaway-token guard: if the LLM produces more than this many chars without
 # emitting a tool-call marker, the response is truncated and the engine will
@@ -71,8 +47,6 @@ class LLMClient:
                  audit_dir: Optional[str] = None, stop_event=None,
                  terminated_event=None):
         self._prompt_file_counter = 0
-        self._max_context_tokens = max_context_tokens
-        self._max_output_tokens = max_output_tokens
         self._audit_dir = audit_dir
         self.was_runaway = False
         self._stop_event = stop_event  # Optional: signal to abort mid-stream
@@ -140,8 +114,7 @@ class LLMClient:
             raise EngineError("Missing custom endpoint credentials: CUSTOM_ENDPOINT_URL and CUSTOM_MODEL_NAME required")
 
         # Trim messages to context budget
-        if self._max_context_tokens > 0 and system_prompt:
-            messages = _trim_messages_to_context(messages, system_prompt, self._max_context_tokens)
+        # Context trimming disabled — max_context_tokens removed.
 
         # Build OpenAI-format messages
         openai_messages = []
@@ -174,8 +147,6 @@ class LLMClient:
         # The LLM is told in the system prompt it will be cut off after
         # [TOOL_END], so it should produce exactly one tool call and stop.
         payload["stop"] = ["[TOOL_END]", "[END_TOOL_CALL]"]
-        if self._max_output_tokens > 0:
-            payload["max_tokens"] = self._max_output_tokens
 
         # Build headers (redact API key for audit)
         headers = {"Content-Type": "application/json"}
@@ -996,8 +967,6 @@ class AgentEngine:
         # Use the shared singleton ToolRegistry - all engines share the same
         # tool list, so newly-approved tools are instantly available.
         self.tools = get_registry(self.root_dir)
-        self.max_context_tokens = EngineConfig.get_max_context_tokens()
-        self.max_output_tokens = EngineConfig.get_max_output_tokens()
         self.max_tool_result_length = EngineConfig.get_max_tool_result_length()
         # Set up LLM audit directory for per-step request/response logging
         self.audit_dir = os.path.join(self.output_dir, "llm_audit")
@@ -1057,8 +1026,6 @@ class AgentEngine:
         # Pass the terminated event to the LLM client so it can be interrupted
         # even while blocked in the HTTP request phase.
         self.llm = LLMClient(
-            max_context_tokens=self.max_context_tokens,
-            max_output_tokens=self.max_output_tokens,
             audit_dir=self.audit_dir,
             stop_event=stop_event,
             terminated_event=terminated,
@@ -1509,42 +1476,6 @@ class AgentEngine:
                             "to continue working on the project with these new instructions."
                         )
                     })
-
-                # Check if context is getting large - apply deterministic compression
-                if (not self._context_warning_shown and
-                    self.max_context_tokens > 0):
-                    current_tokens = sum(_estimate_tokens(m.get("content", "")) for m in self.messages)
-                    usage_pct = current_tokens / self.max_context_tokens if self.max_context_tokens > 0 else 0
-                    if usage_pct >= 0.5:
-                        # Emit context warning event for UI
-                        if self._step_callback:
-                            try:
-                                self._step_callback({
-                                    "type": "context_warning",
-                                    "step": self.step_count,
-                                    "current_tokens": current_tokens,
-                                    "max_tokens": self.max_context_tokens,
-                                    "usage_pct": round(usage_pct * 100, 1),
-                                })
-                            except Exception:
-                                pass
-                        self._context_warning_shown = True
-
-                        # Apply deterministic context compression
-                        self.logger.info(
-                            f"Context compression triggered at step {self.step_count}, "
-                            f"context at {round(usage_pct * 100, 1)}% of max"
-                        )
-
-                        # Add a user message explaining the compression
-                        self.messages.append({
-                            "role": "user",
-                            "content": (
-                                f"[CONTEXT COMPRESSED] Your conversation context was at {round(usage_pct * 100, 1)}% of the context window. "
-                                f"Low-value items (old tool results, repetitive outputs) have been removed for brevity. "
-                                f"Key information has been preserved. Continue with your task."
-                            ),
-                        })
 
                 # Reload project settings to pick up live changes (instructions,
                 # enabled_tools, rootDirectory) before each LLM call.

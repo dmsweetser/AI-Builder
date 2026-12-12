@@ -133,20 +133,11 @@ function renderProjects() {
         if (status === 'running') {
             statusBadge.classList.add('running');
             statusBadge.textContent = 'RUNNING';
-        } else if (project.run_number > 0) {
-            statusBadge.classList.add('completed');
-            statusBadge.textContent = 'COMPLETED';
         } else {
             statusBadge.classList.add('stopped');
             statusBadge.textContent = 'IDLE';
         }
         header.appendChild(statusBadge);
-        if (project.run_number > 0) {
-            var runSpan = document.createElement('span');
-            runSpan.style.cssText = 'color:var(--text-muted);font-size:11px;';
-            runSpan.textContent = 'Run #' + project.run_number;
-            header.appendChild(runSpan);
-        }
         projectItem.appendChild(header);
 
         // Build meta
@@ -339,13 +330,6 @@ function _populateProjectForm(project) {
     var nameEl = document.getElementById('details-project-name');
     if (nameEl) {
         nameEl.textContent = project.name || 'Untitled';
-        if (project.run_number > 0) {
-            var runSpan = document.createElement('span');
-            runSpan.style.cssText = 'font-size:12px;color:var(--text-muted);';
-            runSpan.textContent = '(Run #' + project.run_number + ')';
-            nameEl.appendChild(document.createTextNode(' '));
-            nameEl.appendChild(runSpan);
-        }
     }
     safeSet('details-project-name-form', project.name || '');
     safeSet('details-root-dir', project.rootDirectory || '');
@@ -359,7 +343,6 @@ function _populateProjectForm(project) {
             console.error('Failed to load project tools:', err);
             buildToolSelector(project.disabled_tools || [], []);
         });
-    loadBashTools(project.id);
 
     // Check for running engine
     var isRunning = _uiState.running && _uiState.running.some(function(r) { return r.project_id === project.id; });
@@ -549,9 +532,6 @@ function openChat(id) {
                     var msgContent = msg.content || '';
                     var msgImage = msg.image || '';
                     var bodyHtml = '';
-                    if (msgImage) {
-                        bodyHtml += '<div class="chat-image-preview"><img src="' + msgImage + '" alt="attached image"/></div>';
-                    }
                     if (msgContent) {
                         bodyHtml += '<div class="chat-msg-text">' + markdownToHtml(msgContent) + '</div>';
                     }
@@ -590,8 +570,7 @@ function openChat(id) {
 function sendChat() {
     var input = document.getElementById('chat-input');
     var content = input.value.trim();
-    var imageData = _pendingImage || null;
-    if (!content && !imageData) return;
+    if (!content) return;
     var log = document.getElementById('chat-log');
     var sendBtn = document.getElementById('send-chat-btn');
     sendBtn.disabled = true;
@@ -601,14 +580,7 @@ function sendChat() {
     userDiv.className = 'chat-msg user';
     var userBody = document.createElement('div');
     userBody.className = 'chat-msg-body';
-    var bodyHtml = '';
-    if (imageData) {
-        bodyHtml += '<div class="chat-image-preview"><img src="' + imageData + '" alt="attached image"/></div>';
-    }
-    if (content) {
-        bodyHtml += '<div class="chat-msg-text">' + markdownToHtml(content) + '</div>';
-    }
-    userBody.innerHTML = bodyHtml;
+    userBody.innerHTML = '<div class="chat-msg-text">' + markdownToHtml(content) + '</div>';
     var userHeader = document.createElement('div');
     userHeader.className = 'chat-msg-header';
     var userRole = document.createElement('span');
@@ -627,11 +599,6 @@ function sendChat() {
     userDiv.appendChild(userBodyWrapper);
     log.appendChild(userDiv);
     input.value = '';
-    _pendingImage = null;
-    var imgPreview = document.getElementById('chat-image-preview');
-    if (imgPreview) { imgPreview.innerHTML = ''; imgPreview.style.display = 'none'; }
-    var fileInput = document.getElementById('chat-image-input');
-    if (fileInput) fileInput.value = '';
     log.scrollTop = log.scrollHeight;
 
     // Create a placeholder div for the AI's streaming response
@@ -646,12 +613,7 @@ function sendChat() {
     aiDiv.appendChild(aiHeader);
     var aiBodyDiv = document.createElement('div');
     aiBodyDiv.className = 'chat-msg-body';
-    var aiBodyHtml = '';
-    if (imageData) {
-        aiBodyHtml += '<div class="chat-image-preview"><img src="' + imageData + '" alt="attached image"/></div>';
-    }
-    aiBodyHtml += '<div class="chat-msg-text"></div>';
-    aiBodyDiv.innerHTML = aiBodyHtml;
+    aiBodyDiv.innerHTML = '<div class="chat-msg-text"></div>';
     var aiBodyWrapper = document.createElement('div');
     aiBodyWrapper.style.position = 'relative';
     aiBodyWrapper.appendChild(aiBodyDiv);
@@ -659,10 +621,7 @@ function sendChat() {
     log.appendChild(aiDiv);
     log.scrollTop = log.scrollHeight;
 
-    var payload = { content: content || '' };
-    if (imageData) {
-        payload.image = imageData;
-    }
+    var payload = { content: content };
     fetch('/api/chats/' + chatId + '/messages', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -688,63 +647,7 @@ function sendChat() {
     .catch(function(err) { console.error('Chat error:', err); sendBtn.disabled = false; input.disabled = false; });
 }
 
-// === Image Attachment ===
-var _pendingImage = null;
-
-function handleImageFile(file) {
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-        showNotification('Please select an image file.', 'warning');
-        return;
-    }
-    if (file.size > 10 * 1024 * 1024) {
-        showNotification('Image must be under 10MB.', 'warning');
-        return;
-    }
-    var reader = new FileReader();
-    reader.onload = function(e) {
-        _pendingImage = e.target.result;
-        var preview = document.getElementById('chat-image-preview');
-        if (preview) {
-            preview.innerHTML = '<img src="' + _pendingImage + '" alt="preview"/><button class="btn btn-xs btn-danger" onclick="clearChatImage()" style="margin-left:6px;">✕ REMOVE</button>';
-            preview.style.display = 'flex';
-            preview.style.alignItems = 'center';
-            preview.style.gap = '6px';
-            preview.style.padding = '4px 8px';
-            preview.style.background = 'var(--muted)';
-            preview.style.borderRadius = '4px';
-            preview.style.fontSize = '9px';
-        }
-    };
-    reader.readAsDataURL(file);
-}
-
-function clearChatImage() {
-    _pendingImage = null;
-    var preview = document.getElementById('chat-image-preview');
-    if (preview) { preview.innerHTML = ''; preview.style.display = 'none'; }
-    var fileInput = document.getElementById('chat-image-input');
-    if (fileInput) fileInput.value = '';
-}
-
-function triggerImageUpload() {
-    var fileInput = document.getElementById('chat-image-input');
-    if (fileInput) fileInput.click();
-}
-
-// === Paste image from clipboard ===
-document.addEventListener('paste', function(e) {
-    var items = e.clipboardData && e.clipboardData.items;
-    if (!items) return;
-    for (var i = 0; i < items.length; i++) {
-        if (items[i].type.indexOf('image') !== -1) {
-            e.preventDefault();
-            var file = items[i].getAsFile();
-            handleImageFile(file);
-            break;
-        }
-    }
-});
+// === Image Attachment === REMOVED
 
 // Chat enter key handler
 document.addEventListener('keydown', function(e) {
@@ -768,24 +671,12 @@ function loadSettingsUI() {
     if (sslEl) sslEl.checked = settings.custom_verify_ssl;
     set('set-max-steps', settings.max_steps || '50');
     set('set-timeout', settings.timeout || '3600');
-    set('set-max-context-tokens', settings.max_context_tokens || '0');
-    set('set-max-output-tokens', settings.max_output_tokens || '0');
     set('set-max-tool-result-length', settings.max_tool_result_length || '10000');
     set('set-root-dir', settings.root_directory || '');
     set('set-jd-cli', settings.jd_cli_path || '');
     set('set-java-home', settings.java_home || '');
     set('set-dotnet-cli', settings.dotnet_cli_path || '');
     set('set-shared-tools-dir', settings.shared_tools_dir || '');
-}
-
-function reloadSettingsFromDisk() {
-    fetch('/api/settings/reload', { method: 'POST' })
-        .then(function(r) { return r.json(); })
-        .then(function(data) {
-            if (data.status === 'reloaded') { fetchState(); showNotification('Settings reloaded from disk!', 'info'); }
-            else showNotification('Failed to reload settings: ' + (data.error || 'Unknown error'), 'info');
-        })
-        .catch(function(err) { console.error('Failed to reload settings:', err); showNotification('Failed to reload settings.', 'info'); });
 }
 
 function saveSettings() {
@@ -800,8 +691,6 @@ function saveSettings() {
         custom_verify_ssl: document.getElementById('set-custom-verify-ssl').checked,
         max_steps: document.getElementById('set-max-steps').value,
         timeout: document.getElementById('set-timeout').value,
-        max_context_tokens: document.getElementById('set-max-context-tokens').value,
-        max_output_tokens: document.getElementById('set-max-output-tokens').value,
         max_tool_result_length: document.getElementById('set-max-tool-result-length').value,
         shared_tools_dir: document.getElementById('set-shared-tools-dir').value,
     };
@@ -817,222 +706,11 @@ function saveSettings() {
 function closeActionsModal() { document.getElementById('actions-modal').style.display = 'none'; }
 
 function showNotification(message, type) {
-    showNotificationModal(message, type);
+    // Simple console log — notification modal removed
+    console.log('[' + (type || 'info').toUpperCase() + '] ' + message);
 }
 
-// === Notification Modal System ===
-let _notificationResolve = null;
-
-function showNotificationModal(message, type) {
-    type = type || 'info';
-    var icons = { info: '💬', success: '✅', warning: '⚠️', error: '❌' };
-    var iconEl = document.getElementById('notification-icon');
-    var titleEl = document.getElementById('notification-title');
-    var bodyEl = document.getElementById('notification-body');
-    var modal = document.getElementById('notification-modal');
-    if (!modal) return;
-    iconEl.textContent = icons[type] || icons.info;
-    iconEl.className = 'notification-icon ' + type;
-    var titles = { info: 'NOTICE', success: 'SUCCESS', warning: 'WARNING', error: 'ERROR' };
-    titleEl.textContent = titles[type] || titles.info;
-    bodyEl.textContent = message;
-    modal.style.display = 'flex';
-}
-
-function closeNotificationModal() {
-    var modal = document.getElementById('notification-modal');
-    if (modal) modal.style.display = 'none';
-    if (_notificationResolve) {
-        _notificationResolve();
-        _notificationResolve = null;
-    }
-}
-
-document.addEventListener('keydown', function(e) {
-    if (e.key === 'Escape') {
-        var notifModal = document.getElementById('notification-modal');
-        if (notifModal && notifModal.style.display === 'flex') closeNotificationModal();
-    }
-});
-
-// === Bash Tool Management ===
-function toggleBashToolForm() {
-    var container = document.getElementById('bash-tool-form-container');
-    if (!container) return;
-    var isVisible = container.style.display === 'block';
-    container.style.display = isVisible ? 'none' : 'block';
-    if (!isVisible) {
-        var nameEl = document.getElementById('bash-tool-name');
-        var descEl = document.getElementById('bash-tool-desc');
-        var scriptEl = document.getElementById('bash-tool-script');
-        if (nameEl) nameEl.value = '';
-        if (descEl) descEl.value = '';
-        if (scriptEl) scriptEl.value = '';
-        container.removeAttribute('data-editing');
-        container.removeAttribute('data-edit-name');
-        var createBtn = container.querySelector('.btn-success');
-        if (createBtn) {
-            createBtn.textContent = 'CREATE';
-            createBtn.onclick = function() { createBashTool(); };
-        }
-    }
-}
-
-function loadBashTools(pid) {
-    if (!pid) return;
-    fetch('/api/projects/' + pid + '/bash-tools')
-        .then(function(r) { return r.json(); })
-        .then(function(data) {
-            var list = document.getElementById('bash-tools-list');
-            if (!list) return;
-            var tools = data.bash_tools || [];
-            if (tools.length === 0) {
-                list.innerHTML = '<div style="color:var(--text-muted); font-size:12px; padding:8px;">No bash tools yet. Click "+ NEW BASH TOOL" to create one.</div>';
-                return;
-            }
-            list.innerHTML = '';
-            tools.forEach(function(tool) {
-                var toolEl = document.createElement('div');
-                toolEl.style.cssText = 'background:var(--bg-primary); padding:10px; border-radius:6px; margin-bottom:8px; border:1px solid var(--border);';
-                var headerEl = document.createElement('div');
-                headerEl.style.cssText = 'display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;';
-                var nameEl = document.createElement('span');
-                nameEl.style.cssText = 'font-weight:bold; font-size:13px;';
-                nameEl.textContent = '⚡ ' + tool.name;
-                var actionsEl = document.createElement('div');
-                actionsEl.style.cssText = 'display:flex; gap:4px;';
-                var editBtn = document.createElement('button');
-                editBtn.className = 'btn btn-xs btn-secondary';
-                editBtn.textContent = 'EDIT';
-                editBtn.style.cssText = 'font-size:10px;';
-                editBtn.onclick = function(e) { e.stopPropagation(); editBashTool(pid, tool); };
-                var delBtn = document.createElement('button');
-                delBtn.className = 'btn btn-xs btn-danger';
-                delBtn.textContent = 'DELETE';
-                delBtn.style.cssText = 'font-size:10px;';
-                delBtn.dataset.deleteBashTool = 'true';
-                delBtn.dataset.projectId = pid;
-                delBtn.dataset.toolName = tool.name;
-                actionsEl.appendChild(editBtn);
-                actionsEl.appendChild(delBtn);
-                headerEl.appendChild(nameEl);
-                headerEl.appendChild(actionsEl);
-                toolEl.appendChild(headerEl);
-                if (tool.description) {
-                    var descEl = document.createElement('div');
-                    descEl.style.cssText = 'color:var(--text-muted); font-size:11px; margin-bottom:4px;';
-                    descEl.textContent = tool.description;
-                    toolEl.appendChild(descEl);
-                }
-                list.appendChild(toolEl);
-            });
-        })
-        .catch(function(err) {
-            console.error('Failed to load bash tools:', err);
-            var list = document.getElementById('bash-tools-list');
-            if (list) list.innerHTML = '<div style="color:var(--danger); font-size:12px;">Failed to load bash tools.</div>';
-        });
-}
-
-function createBashTool() {
-    var name = document.getElementById('bash-tool-name').value.trim();
-    var desc = document.getElementById('bash-tool-desc').value.trim();
-    var script = document.getElementById('bash-tool-script').value.trim();
-    if (!name) { showNotification('Tool name is required', 'warning'); return; }
-    if (!desc) { showNotification('Description is required', 'warning'); return; }
-    if (!script) { showNotification('Script body is required', 'warning'); return; }
-    var pid = document.getElementById('run-project-id') ? document.getElementById('run-project-id').value : null;
-    if (!pid) { showNotification('No project selected', 'warning'); return; }
-    fetch('/api/projects/' + pid + '/bash-tools', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({name: name, description: desc, script_content: script})
-    })
-    .then(function(r) { return r.json(); })
-    .then(function(data) {
-        if (data.status === 'created') {
-            showNotification('Bash tool "' + name + '" created!', 'success');
-            toggleBashToolForm();
-            loadBashTools(pid);
-            fetchState();
-        } else {
-            showNotification('Failed: ' + (data.error || 'Unknown error'), 'error');
-        }
-    })
-    .catch(function(err) {
-        console.error('Failed to create bash tool:', err);
-        showNotification('Failed to create bash tool.', 'error');
-    });
-}
-
-function editBashTool(pid, tool) {
-    var container = document.getElementById('bash-tool-form-container');
-    if (!container) return;
-    container.setAttribute('data-editing', 'true');
-    container.setAttribute('data-edit-name', tool.name);
-    var nameEl = document.getElementById('bash-tool-name');
-    var descEl = document.getElementById('bash-tool-desc');
-    var scriptEl = document.getElementById('bash-tool-script');
-    if (nameEl) nameEl.value = tool.name;
-    if (descEl) descEl.value = tool.description;
-    if (scriptEl) scriptEl.value = tool.source || '';
-    var createBtn = container.querySelector('.btn-success');
-    if (createBtn) {
-        createBtn.textContent = 'UPDATE';
-        createBtn.onclick = function() { updateBashTool(pid, tool.name); };
-    }
-    container.style.display = 'block';
-}
-
-function updateBashTool(pid, oldName) {
-    var desc = document.getElementById('bash-tool-desc').value.trim();
-    var script = document.getElementById('bash-tool-script').value.trim();
-    if (!desc) { showNotification('Description is required', 'warning'); return; }
-    if (!script) { showNotification('Script body is required', 'warning'); return; }
-    fetch('/api/projects/' + pid + '/bash-tools/' + encodeURIComponent(oldName), {
-        method: 'PUT',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({description: desc, script_content: script})
-    })
-    .then(function(r) { return r.json(); })
-    .then(function(data) {
-        if (data.status === 'updated') {
-            showNotification('Bash tool "' + oldName + '" updated!', 'success');
-            toggleBashToolForm();
-            loadBashTools(pid);
-            fetchState();
-        } else {
-            showNotification('Failed: ' + (data.error || 'Unknown error'), 'error');
-        }
-    })
-    .catch(function(err) {
-        console.error('Failed to update bash tool:', err);
-        showNotification('Failed to update bash tool.', 'error');
-    });
-}
-
-function deleteBashTool(pid, toolName) {
-    if (!confirm('Delete bash tool "' + toolName + '"?')) return;
-    fetch('/api/projects/' + pid + '/bash-tools/' + encodeURIComponent(toolName), {
-        method: 'DELETE'
-    })
-    .then(function(r) { return r.json(); })
-    .then(function(data) {
-        if (data.status === 'deleted') {
-            showNotification('Bash tool "' + toolName + '" deleted.', 'success');
-            loadBashTools(pid);
-            fetchState();
-        } else {
-            showNotification('Failed: ' + (data.error || 'Unknown error'), 'error');
-        }
-    })
-    .catch(function(err) {
-        console.error('Failed to delete bash tool:', err);
-        showNotification('Failed to delete bash tool.', 'error');
-    });
-}
-
-// === Open View in New Tab ===
+// === Bash Tool Management === REMOVED
 function openViewInNewTab(projectId) {
     var url = '/view/' + projectId;
     window.open(url, '_blank');
@@ -1127,14 +805,6 @@ document.addEventListener('click', function(e) {
 
 // === DOM Ready ===
 document.addEventListener('DOMContentLoaded', function() {
-    var loadingScreen = document.getElementById('loading-screen');
-    if (loadingScreen) {
-        setTimeout(function() {
-            loadingScreen.classList.add('fade-out');
-            setTimeout(function() { loadingScreen.style.display = 'none'; }, 600);
-        }, 2500);
-    }
-
     document.querySelectorAll('.tab-btn').forEach(function(btn) {
         btn.addEventListener('click', function() {
             var tabName = this.getAttribute('data-tab');
@@ -1178,44 +848,6 @@ document.addEventListener('DOMContentLoaded', function() {
                 .catch(function(err) { console.error('Failed to create project:', err); });
         });
     }
-
-    // Keyboard navigation for sidebar
-    var sidebarNav = document.querySelector('.sidebar-nav');
-    if (sidebarNav) {
-        sidebarNav.addEventListener('keydown', function(e) {
-            var buttons = Array.from(sidebarNav.querySelectorAll('.tab-btn'));
-            var current = document.activeElement;
-            var idx = buttons.indexOf(current);
-            if (idx === -1) return;
-            var nextIdx;
-            if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); nextIdx = (idx + 1) % buttons.length; }
-            else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); nextIdx = (idx - 1 + buttons.length) % buttons.length; }
-            else if (e.key === 'Home') { e.preventDefault(); nextIdx = 0; }
-            else if (e.key === 'End') { e.preventDefault(); nextIdx = buttons.length - 1; }
-            else return;
-            buttons[nextIdx].focus();
-            buttons[nextIdx].click();
-        });
-    }
-
-    document.addEventListener('keydown', function(e) {
-        if (e.key === 'Escape') {
-            var actionsModal = document.getElementById('actions-modal');
-            if (actionsModal && actionsModal.style.display === 'flex') closeActionsModal();
-        }
-    });
-
-    document.querySelectorAll('.modal').forEach(function(modal) {
-        modal.addEventListener('keydown', function(e) {
-            if (e.key !== 'Tab') return;
-            var focusable = modal.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
-            if (!focusable.length) return;
-            var first = focusable[0];
-            var last = focusable[focusable.length - 1];
-            if (e.shiftKey) { if (document.activeElement === first) { e.preventDefault(); last.focus(); } }
-            else { if (document.activeElement === last) { e.preventDefault(); first.focus(); } }
-        });
-    });
 
     initUI();
 });
