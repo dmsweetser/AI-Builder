@@ -52,42 +52,15 @@ def _make_engine(tmpdir, max_steps=10, max_context_tokens=0,
 
 
 def _make_tool_call_response(tool_name, params, prefix="", rationale=None):
-    """Build a mock LLM response that the engine's parser WILL recognize.
+    """Build a mock LLM response as a JSON object that the engine's parser recognizes.
 
-    The engine's parse_tool_calls expects the format:
-        [PREFIX_TOOL_START]
-        [PREFIX_TOOL_NAME]
-        tool_name
-        [PREFIX_PARAM]
-        key
-        value
-        ...
-        [PREFIX_TOOL_END]
-
-    With rationale appended before TOOL_END if provided.
+    Returns a JSON string like:
+        {"tool": "create_tool", "params": {...}, "rationale": "..."}
     """
-    if prefix:
-        ts, te, tn, pm, rat = (
-            f"[{prefix}_TOOL_START]", f"[{prefix}_TOOL_END]",
-            f"[{prefix}_TOOL_NAME]", f"[{prefix}_PARAM]", f"[{prefix}_RATIONALE]",
-        )
-        actual_tool_name = f"{prefix}_{tool_name}"
-    else:
-        ts, te, tn, pm, rat = (
-            "[TOOL_START]", "[TOOL_END]", "[TOOL_NAME]", "[PARAM]", "[RATIONALE]",
-        )
-        actual_tool_name = tool_name
-
-    parts = [ts, tn, actual_tool_name]
-    for k, v in params.items():
-        parts.append(pm)
-        parts.append(k)
-        parts.append(v)
+    obj = {"tool": tool_name, "params": params}
     if rationale:
-        parts.append(rat)
-        parts.append(rationale)
-    parts.append(te)
-    return "\n".join(parts)
+        obj["rationale"] = rationale
+    return json.dumps(obj)
 
 
 # ====================================================================

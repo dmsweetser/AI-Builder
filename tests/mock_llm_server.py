@@ -336,25 +336,15 @@ class MockLLMServer:
     
     def add_tool_call_response(self, pattern: str, tool_name: str, 
                                 arguments: Dict[str, str], delay: float = 0.0):
-        """Add a response that returns a tool call in tag-based format.
+        """Add a response that returns a tool call as a JSON object.
         
-        The engine's LLMClient parses the content string with parse_tool_calls(),
-        so we return the tool call as a formatted string with the server's
-        instance prefix (if set) so the engine can parse it.
+        The engine's parse_tool_calls expects JSON like:
+            {"tool": "list_directory", "params": {"path": "."}}
         """
-        prefix = self.instance_prefix
-        if prefix:
-            # Use prefixed markers and prefixed tool name
-            lines = [f"[{prefix}_TOOL_START]", f"[{prefix}_TOOL_NAME]", f"{prefix}_{tool_name}"]
-            for key, value in arguments.items():
-                lines.extend([f"[{prefix}_PARAM]", key, value])
-            lines.append(f"[{prefix}_TOOL_END]")
-        else:
-            lines = ["[TOOL_START]", "[TOOL_NAME]", tool_name]
-            for key, value in arguments.items():
-                lines.extend(["[PARAM]", key, value])
-            lines.append("[TOOL_END]")
-        response_text = "\n".join(lines)
+        response_text = json.dumps({
+            "tool": tool_name,
+            "params": arguments,
+        })
         
         MockLLMHandler.responses.append(
             MockLLMResponse(pattern, response_text, [], delay, finish_reason="stop")
@@ -402,7 +392,7 @@ def create_default_responses():
     server = MockLLMServer()
     port = server.start()
 
-    # Response 1: Initial list_directory call (tag-based format)
+    # Response 1: Initial list_directory call
     server.add_tool_call_response(
         r"list_directory",
         "list_directory",
