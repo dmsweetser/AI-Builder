@@ -47,10 +47,10 @@ _BUILTIN_TOOL_CLASSES: Dict[str, Type[BaseTool]] = {}
 def _init_builtin_classes():
     """Populate _BUILTIN_TOOL_CLASSES with all built-in tool classes."""
     for _cls in [
-        ListDirectoryTool, ListDirectoryTool,
-        SearchFilesTool, SearchFilesTool,
-        GrepCodeTool, GrepCodeTool,
-        ReadFileTool, ReadFileTool, ReadFullFileTool,
+        ListDirectoryTool,
+        SearchFilesTool,
+        GrepCodeTool,
+        ReadFileTool, ReadFullFileTool,
         WriteFileTool, EditFileTool, DeleteFileTool,
         DecompileJarTool,
         CheckSyntaxTool,
