@@ -339,11 +339,11 @@ class MockLLMServer:
         """Add a response that returns a tool call as a JSON object.
         
         The engine's parse_tool_calls expects JSON like:
-            {"tool": "list_directory", "params": {"path": "."}}
+            {"tool": "list_directory", "path": "."}
         """
         response_text = json.dumps({
             "tool": tool_name,
-            "params": arguments,
+            **arguments
         })
         
         MockLLMHandler.responses.append(

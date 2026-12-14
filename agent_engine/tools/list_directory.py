@@ -12,23 +12,23 @@ class ListDirectoryTool(BaseTool):
         "List files and directories in a directory. "
         "Use this to explore the project structure before making changes. "
         "Returns relative paths with type (file/directory) and size. "
-        "You can also use 'max_depth' parameter for recursive listing."
+        "Use the optional 'depth' parameter to recursively list subdirectories "
+        "(default: 1, meaning only the immediate contents of the specified path)."
     )
-    parameters = {"path": "string"}
+    parameters = {"path": "string", "depth": "string?"}
 
     def execute(self, params: Dict[str, str]) -> ToolResult:
         import logging
         logger = logging.getLogger(f"tool.{self.name}")
         
         path = ensure_under_root(params["path"], self.root_dir)
-        max_depth = params.get("max_depth", "")
-        if max_depth:
-            depth = int(max_depth)
-            entries = []
-            self._walk_dir(path, "", depth, entries)
-        else:
-            entries = []
-            self._walk_dir(path, "", 1, entries)
+        depth_str = params.get("depth", "1")
+        try:
+            depth = int(depth_str)
+        except (ValueError, TypeError):
+            depth = 1
+        entries = []
+        self._walk_dir(path, "", depth, entries)
         result_json = json.dumps(entries, indent=2)
         # Log directory listing details for debugging
         logger.info(

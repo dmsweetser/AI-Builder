@@ -28,7 +28,7 @@ class ReadFullFileTool(BaseTool):
         "Use this when the file is under ~20000 characters and you need the complete content "
         "to make correct editing or analysis decisions. This is more efficient than read_file "
         "(which may truncate at 10000 chars) for small-to-medium files. "
-        "For files over ~20000 characters, use read_file or read_file_range instead."
+        "For files over ~20000 characters, use read_file or read_file with a line_range parameter instead."
     )
     parameters = {"path": "string"}
 

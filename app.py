@@ -912,13 +912,11 @@ def _run_engine_in_background(project_config, output_dir, step_callback=None, st
                     f"=====================\n\n"
                     f"Your ENTIRE response must be EXACTLY ONE JSON object:\n\n"
                     f"  {{\n"
+                    f"  {{\n"
                     f'    "tool": "<tool_name>",\n'
-                    f'    "params": {{\n'
-                    f'      "<key>": "<value>"\n'
-                    f"    }},\n"
+                    f'    "<param_key>": "<param_value>",\n'
                     f'    "rationale": "optional explanation"\n'
                     f"  }}\n\n"
-                    f"IMPORTANT RULES:\n"
                     f"  • Do NOT write any other text.\n"
                     f"  • Do NOT explain what you will do — just act.\n"
                     f"  • Make EXACTLY ONE tool call per response.\n"
@@ -1135,15 +1133,11 @@ def api_agent_inject():
                     f"=====================\n\n"
                     f"Your ENTIRE response must be EXACTLY ONE JSON object:\n\n"
                     f"  {{\n"
+                    f"  {{\n"
                     f'    "tool": "<tool_name>",\n'
-                    f'    "params": {{\n'
-                    f'      "<key>": "<value>"\n'
-                    f"    }},\n"
+                    f'    "<param_key>": "<param_value>",\n'
                     f'    "rationale": "optional explanation"\n'
                     f"  }}\n\n"
-                    f"IMPORTANT RULES:\n"
-                    f"  • Do NOT write any other text.\n"
-                    f"  • Do NOT explain what you will do — just act.\n"
                     f"  • Make EXACTLY ONE tool call per response.\n"
                     f"  • If you include more than one JSON object, only the FIRST one will be executed."
                 )
@@ -1315,15 +1309,11 @@ def api_agent_inject():
                     f"  {{\n"
                     f'    "tool": "<tool_name>",\n'
                     f'    "params": {{\n'
-                    f'      "<key>": "<value>"\n'
-                    f"    }},\n"
+                    f"  {{\n"
+                    f'    "tool": "<tool_name>",\n'
+                    f'    "<param_key>": "<param_value>",\n'
                     f'    "rationale": "optional explanation"\n'
                     f"  }}\n\n"
-                    f"IMPORTANT RULES:\n"
-                    f"  • Do NOT write any other text.\n"
-                    f"  • Do NOT explain what you will do — just act.\n"
-                    f"  • Make EXACTLY ONE tool call per response.\n"
-                    f"  • If you include more than one JSON object, only the FIRST one will be executed."
                 )
             reconstructed_messages.append({
                 "role": "user",

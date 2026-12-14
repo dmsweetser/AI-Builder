@@ -27,11 +27,11 @@ class ReadFileTool(BaseTool):
         "Results are truncated as needed by default — "
         "the response summary includes the total character count, line count, and byte size "
         "so you know the file's full size. "
-        "For large files, use read_file_range to read specific line ranges. "
-        "For files that must be read entirely (no truncation), use read_full_file. "
-        "Always prefer read_file or read_file_range over read_full_file."
+        "Use the optional 'line_range' parameter (format: 'start-end', 1-indexed inclusive) "
+        "to read a specific range from large files. "
+        "For files that must be read entirely (no truncation), use read_full_file."
     )
-    parameters = {"path": "string"}
+    parameters = {"path": "string", "line_range": "string?"}
 
     def execute(self, params: Dict[str, str]) -> ToolResult:
         path = ensure_under_root(params["path"], self.root_dir)

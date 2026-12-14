@@ -55,9 +55,10 @@ def _make_tool_call_response(tool_name, params, prefix="", rationale=None):
     """Build a mock LLM response as a JSON object that the engine's parser recognizes.
 
     Returns a JSON string like:
-        {"tool": "create_tool", "params": {...}, "rationale": "..."}
+        {"tool": "create_tool", "...": "...", "rationale": "..."}
     """
-    obj = {"tool": tool_name, "params": params}
+    obj = {"tool": tool_name}
+    obj.update(params)
     if rationale:
         obj["rationale"] = rationale
     return json.dumps(obj)

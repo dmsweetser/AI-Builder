@@ -14,10 +14,11 @@ class SearchFilesTool(BaseTool):
         "Matches against the filename only (directory parts of the pattern are ignored). "
         "Examples: '*.py' finds all Python files; 'test*' finds files starting with 'test'; "
         "'**/*.java' or 'src/*.java' both become '*.java' and match any .java file anywhere. "
-        "Searches the entire project tree. Returns matching file paths relative to the project root. "
-        "You can also use 'directory' parameter to search in a specific subdirectory."
+        "Searches the entire project tree by default. "
+        "Use the optional 'directory' parameter to restrict the search to a specific subdirectory. "
+        "Returns matching file paths relative to the project root."
     )
-    parameters = {"pattern": "string"}
+    parameters = {"pattern": "string", "directory": "string?"}
 
     def execute(self, params: Dict[str, str]) -> ToolResult:
         pattern = params["pattern"]

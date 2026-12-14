@@ -482,7 +482,12 @@ def _try_parse_json(text: str) -> Optional[dict]:
 
 
 def parse_tool_calls(response: str) -> List[Tuple[str, Dict[str, str], Optional[str]]]:
-    """Parse tool calls from LLM response using JSON format.
+    """Parse tool calls from LLM response using flat JSON format.
+
+    Format: {"tool": "x", "path": "a", "rationale": "b"}
+    All parameters are top-level keys — no "params" wrapper.
+
+    REJECTS legacy nested format: {"tool": "x", "params": {"path": "a"}}
 
     Returns a list of (tool_name, params_dict, rationale_or_None) tuples.
     """
@@ -498,11 +503,19 @@ def parse_tool_calls(response: str) -> List[Tuple[str, Dict[str, str], Optional[
         if not tool_name:
             continue
 
-        params = obj.get("params", {})
-        if not isinstance(params, dict):
-            params = {}
-
         rationale = obj.get("rationale")
+
+        # Reject legacy nested format: if the ONLY non-reserved key is "params",
+        # the LLM used the old format — skip it.
+        reserved = {"tool", "params", "rationale"}
+        non_reserved = {k: v for k, v in obj.items() if k not in reserved}
+
+        if "params" in obj and len(non_reserved) == 0:
+            # Legacy nested format detected — reject it.
+            continue
+
+        # Flat format: all non-reserved keys are parameters
+        params = non_reserved
 
         calls.append((tool_name, params, rationale))
 
@@ -511,6 +524,8 @@ def parse_tool_calls(response: str) -> List[Tuple[str, Dict[str, str], Optional[
 
 def is_done(response: str) -> Tuple[bool, str]:
     """Check if the LLM has indicated completion via task_completed tool call.
+
+    Flat format: {"tool": "task_completed", "summary": "..."}
 
     Args:
         response: The LLM response text (raw, with JSON tool blocks).
@@ -525,9 +540,11 @@ def is_done(response: str) -> Tuple[bool, str]:
         if obj is None:
             continue
 
-        if obj.get("tool") == "task_completed":
-            summary = obj.get("params", {}).get("summary", "Task completed.")
-            return True, summary
+        if obj.get("tool") != "task_completed":
+            continue
+
+        summary = obj.get("summary", "Task completed.")
+        return True, summary
 
     return False, ""
 
@@ -598,9 +615,9 @@ class FileLock:
 
 # Tools that support filtering (for when results are truncated)
 TOOLS_WITH_FILTERS = {
-    "list_directory": "Use list_directory_deep to explore subdirectories recursively.",
-    "search_files": "Use search_files_dir with a directory parameter to narrow the search scope.",
-    "grep_code": "Use grep_code_dir with a directory parameter to narrow the search scope.",
+    "list_directory": "Use list_directory with a higher 'depth' parameter to explore subdirectories recursively.",
+    "search_files": "Use search_files with a 'directory' parameter to narrow the search scope.",
+    "grep_code": "Use grep_code with a 'directory' parameter to narrow the search scope.",
 }
 
 
@@ -641,10 +658,8 @@ def build_system_prompt(tools: List[Dict[str, Any]]) -> str:
 
     example_block = json.dumps({
         "tool": "write_file",
-        "params": {
-            "path": "src/hello.py",
-            "content": '"""Hello module."""\nfrom src.main import greet\n\nif __name__ == "__main__":\n    print(greet("World"))'
-        },
+        "path": "src/hello.py",
+        "content": '"""Hello module."""\nfrom src.main import greet\n\nif __name__ == "__main__":\n    print(greet("World"))',
         "rationale": "Writing the entry point file with the greet function import."
     }, indent=2)
 
@@ -676,8 +691,7 @@ CRITICAL: You MUST take at least one tool call before using task_completed. You 
 - ALWAYS use read_file before edit_file. edit_file now uses line-number ranges — read files to see line numbers, then specify which lines to replace.
 - edit_file takes a "revisions" parameter: an array of objects with "line_start", "line_end" (1-indexed, inclusive), and "content" (the replacement text).
 - read_file is your default file reader — it includes size info (chars, lines, bytes) in its summary. If the file is large, its content may be truncated but the summary tells you the full size.
-- For large files, use read_file_range with a line_range parameter to read specific sections. Its summary includes the total line count so you always know the file's full size.
-- When a file is critical to understanding the task and its size (from read_file's summary) is under ~20000 characters, prefer read_full_file to get the complete content in one call rather than risking truncated output with read_file. This saves steps and avoids missing important details.
+- When a file is critical to understanding the task and its size (from read_file's summary) is under ~20000 characters, prefer read_full_file to get the complete content in one call rather than risking truncated output with read_file.
 - Use read_full_file when you need the complete file to make informed editing decisions — for example, when you need to see the full structure of a config file, a small module, or a file where context from the end is needed to edit the beginning correctly.
 - ALWAYS include ALL required parameters for every tool call. Missing parameters will cause errors.
 - ALWAYS use check_syntax after editing to verify correctness.
@@ -704,34 +718,30 @@ CODE FORMATTING (CRITICAL - READ CAREFULLY):
 
 TRUNCATION HANDLING:
 - Tool results are truncated to 10000 characters by default to prevent context overflow.
-- If a result says [TRUNCATED], the output was cut off. You should retry with more specific parameters.
+- If a result says [TRUNCATED], the output was cut off. You can use the 'line_range' parameter to read specific sections, or 'depth' for directory listing.
 - The `read_file` tool includes a summary with total character count, line count, and byte size
   so you always know the file's full size even when content is truncated.
 
 FILE READING (CRITICAL - READ CAREFULLY):
 - `read_file` is the DEFAULT — use it first for every file. It may truncate content at 10000 chars,
   but its summary always tells you the total size (chars, lines, bytes).
-- `read_file_range` is for reading specific line ranges from large files.
-  Its summary always includes the file's total line count.
 - `read_full_file` bypasses ALL truncation and returns the ENTIRE file.
   When a file is under ~20000 characters and is critical to your task,
   use read_full_file to get the complete content in one call. This is more
   efficient than read_file (which may truncate) and prevents you from missing
   important details. Use read_full_file for small config files, small modules,
   or any file where you need full context to make correct editing decisions.
-  Only use read_file_range for files that are genuinely too large to read entirely.
+  Use read_file with a line_range parameter for files that are genuinely too large to read entirely.
 
 JSON TOOL FORMAT (CRITICAL - READ CAREFULLY):
 - Your ENTIRE response MUST be exactly ONE JSON object:
   {{
     "tool": "<tool_name>",
-    "params": {{
-      "<param_key>": "<param_value>"
-    }},
+    "<param_key>": "<param_value>",
     "rationale": "<optional explanation of your reasoning>"
   }}
 - The `tool` field is the tool name (e.g., "write_file", "edit_file", "list_directory").
-- The `params` field is a JSON object with parameter key-value pairs.
+- All other keys in the JSON object are parameter names and values — no nesting.
 - The `rationale` field is optional — use it to explain your reasoning.
 - You are FORBIDDEN from writing any other text outside of the JSON object.
 - Do NOT write any reasoning, thinking, or explanation text outside the JSON.
@@ -744,7 +754,7 @@ The EXACT format for a tool call is:
 
 Rules for the format:
 - Output exactly ONE JSON object per response
-- Use "tool" for the tool name, "params" for parameters, "rationale" is optional
+- Use "tool" for the tool name, remaining keys are parameters (flat, no nesting), "rationale" is optional
 - JSON string values MUST use \\n for newlines — do NOT use actual newline characters inside strings
 - Make exactly ONE tool call per response
 
@@ -804,9 +814,7 @@ CRITICAL INSTRUCTIONS:
 
 {{
   "tool": "list_directory",
-  "params": {{
-    "path": "."
-  }}
+  "path": "."
 }}
 
 STEP 1: Use list_directory to explore the project structure. Do NOT use task_completed yet - you must take action first."""
@@ -1732,7 +1740,7 @@ class AgentEngine:
                         f"(msg length: {len(json.dumps(self.messages))} chars)"
                     )
                     # Log directory listing details for debugging
-                    if tool_name in ("list_directory", "list_directory_deep"):
+                    if tool_name == "list_directory":
                         dir_path = params.get("path", ".")
                         result_content = step_entry.get("result", {}).get("content", "")
                         result_len = len(result_content) if result_content else 0
@@ -1766,15 +1774,13 @@ class AgentEngine:
                         self.messages.append({
                             "role": "user",
                             "content": (
-                                f"REMINDER: The tool call format is JSON:\n"
+                                f"REMINDER: The tool call format is flat JSON:\n"
                                 '{{\n'
                                 '  "tool": "<tool_name>",\n'
-                                '  "params": {\n'
-                                '    "<key>": "<value>"\n'
-                                '  },\n'
+                                '  "<param_key>": "<param_value>",\n'
                                 '  "rationale": "optional explanation"\n'
                                 '}}\n'
-                                "Each parameter goes in the params object. "
+                                "All parameters go at the top level \u2014 no \"params\" wrapper. "
                                 "Please use a tool call to continue."
                             ),
                         })
@@ -1835,9 +1841,7 @@ class AgentEngine:
                             "tool call using this exact JSON format:\n"
                             '{{\n'
                             '  "tool": "list_directory",\n'
-                            '  "params": {\n'
-                            '    "path": ". "\n'
-                            '  }\n'
+                            '  "path": ".\n'
                             '}}\n'
                             "Keep your response short and output ONLY the tool call."
                         ),
@@ -1856,11 +1860,10 @@ class AgentEngine:
                             "To take an action, you MUST output a tool call using this exact JSON format:\n"
                             '{{\n'
                             '  "tool": "<tool_name>",\n'
-                            '  "params": {\n'
-                            '    "<key>": "<value>"\n'
-                            '  },\n'
+                            '  "<param_key>": "<param_value>",\n'
                             '  "rationale": "optional explanation"\n'
                             '}}\n'
+                            "All parameters go at the top level \u2014 no \"params\" wrapper. "
                             "Please use a tool call to continue."
                         ),
                     })

@@ -20,9 +20,11 @@ class GrepCodeTool(BaseTool):
     name = "grep_code"
     description = (
         "Search file contents for a text pattern (plain text). "
-        "Searches the entire project. Returns matching file paths and line numbers."
+        "Searches the entire project by default. "
+        "Use the optional 'directory' parameter to restrict the search to a specific subdirectory. "
+        "Returns matching file paths and line numbers."
     )
-    parameters = {"pattern": "string"}
+    parameters = {"pattern": "string", "directory": "string?"}
 
     def execute(self, params: Dict[str, str]) -> ToolResult:
         pattern = params["pattern"]

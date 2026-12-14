@@ -102,14 +102,14 @@ def main():
         # Step 1: list_directory
         {
             "pattern": "",
-            "response": json.dumps({"tool": "list_directory", "params": {"path": "."}}),
+            "response": json.dumps({"tool": "list_directory", "path": "."}),
             "finish_reason": "stop",
             "sequential": True
         },
         # Step 2: read_file (main.py)
         {
             "pattern": "",
-            "response": json.dumps({"tool": "read_file", "params": {"path": "src/main.py"}}),
+            "response": json.dumps({"tool": "read_file", "path": "src/main.py"}),
             "finish_reason": "stop",
             "sequential": True
         },
@@ -118,11 +118,9 @@ def main():
             "pattern": "",
             "response": json.dumps({
                 "tool": "edit_file",
-                "params": {
-                    "path": "src/main.py",
-                    "original_text": "def add(a, b):\n    return a + b\n\ndef multiply(a, b):\n    return a * b\n\n",
-                    "new_text": "def add(a, b):\n    return a + b\n\ndef multiply(a, b):\n    return a * b\n\ndef divide(a, b):\n    if b == 0:\n        raise ValueError(\"Cannot divide by zero\")\n    return a / b\n"
-                }
+                "path": "src/main.py",
+                "original_text": "def add(a, b):\n    return a + b\n\ndef multiply(a, b):\n    return a * b\n\n",
+                "new_text": "def add(a, b):\n    return a + b\n\ndef multiply(a, b):\n    return a * b\n\ndef divide(a, b):\n    if b == 0:\n        raise ValueError(\"Cannot divide by zero\")\n    return a / b\n"
             }),
             "finish_reason": "stop",
             "sequential": True
@@ -130,7 +128,7 @@ def main():
         # Step 4: check_syntax
         {
             "pattern": "",
-            "response": json.dumps({"tool": "check_syntax", "params": {"path": "src/main.py"}}),
+            "response": json.dumps({"tool": "check_syntax", "path": "src/main.py"}),
             "finish_reason": "stop",
             "sequential": True
         },
@@ -139,9 +137,7 @@ def main():
             "pattern": "",
             "response": json.dumps({
                 "tool": "task_completed",
-                "params": {
-                    "summary": "Added divide function to src/main.py with division-by-zero handling."
-                }
+                "summary": "Added divide function to src/main.py with division-by-zero handling."
             }),
             "finish_reason": "stop",
             "sequential": True

@@ -65,7 +65,7 @@ def _java_available():
 
 class TestJsonParserEdgeCases(unittest.TestCase):
     def test_valid_json_tool_call(self):
-        response = json.dumps({"tool": "read_file", "params": {"path": "test.txt"}})
+        response = json.dumps({"tool": "read_file", "path": "test.txt"})
         calls = parse_tool_calls(response)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], 'read_file')
@@ -75,7 +75,7 @@ class TestJsonParserEdgeCases(unittest.TestCase):
     def test_json_with_rationale(self):
         response = json.dumps({
             "tool": "edit_file",
-            "params": {"revisions": [{"line_start": 1, "line_end": 1, "content": "new"}]},
+            "revisions": [{"line_start": 1, "line_end": 1, "content": "new"}],
             "rationale": "Updating line 1"
         })
         calls = parse_tool_calls(response)
@@ -85,26 +85,26 @@ class TestJsonParserEdgeCases(unittest.TestCase):
         self.assertEqual(calls[0][2], 'Updating line 1')
 
     def test_json_with_newline_escape(self):
-        response = json.dumps({"tool": "write_file", "params": {"path": "t.txt", "content": "line1\nline2"}})
+        response = json.dumps({"tool": "write_file", "path": "t.txt", "content": "line1\nline2"})
         calls = parse_tool_calls(response)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1]['content'], 'line1\nline2')
 
     def test_json_with_literal_newline_sanitized(self):
         """LLM may emit actual newlines in JSON strings — parser should sanitize them."""
-        response = '{"tool": "write_file", "params": {"path": "t.txt", "content": "line1\nline2"}}'
+        response = '{"tool": "write_file", "path": "t.txt", "content": "line1\nline2"}'
         calls = parse_tool_calls(response)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], 'write_file')
         self.assertEqual(calls[0][1]['content'], 'line1\nline2')
 
     def test_json_with_colon_in_value(self):
-        response = json.dumps({"tool": "write_file", "params": {"content": "url: http://example.com"}})
+        response = json.dumps({"tool": "write_file", "content": "url: http://example.com"})
         calls = parse_tool_calls(response)
         self.assertEqual(len(calls), 1)
 
     def test_json_with_unicode_in_params(self):
-        response = json.dumps({"tool": "write_file", "params": {"content": "Hello 世界 🌍"}})
+        response = json.dumps({"tool": "write_file", "content": "Hello 世界 🌍"})
         calls = parse_tool_calls(response)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1]["content"], "Hello 世界 🌍")
@@ -132,14 +132,14 @@ class TestJsonParserEdgeCases(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_multiple_json_objects(self):
-        response = json.dumps({"tool": "read_file", "params": {"path": "a.txt"}}) + " " + json.dumps({"tool": "write_file", "params": {"path": "b.txt"}})
+        response = json.dumps({"tool": "read_file", "path": "a.txt"}) + " " + json.dumps({"tool": "write_file", "path": "b.txt"})
         calls = parse_tool_calls(response)
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0][0], 'read_file')
         self.assertEqual(calls[1][0], 'write_file')
 
     def test_json_with_empty_params(self):
-        response = json.dumps({"tool": "list_directory", "params": {}})
+        response = json.dumps({"tool": "list_directory"})
         calls = parse_tool_calls(response)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], 'list_directory')
@@ -148,12 +148,10 @@ class TestJsonParserEdgeCases(unittest.TestCase):
     def test_json_with_nested_object_in_params(self):
         response = json.dumps({
             "tool": "edit_file",
-            "params": {
-                "revisions": [
-                    {"line_start": 1, "line_end": 1, "content": "new line 1"},
-                    {"line_start": 5, "line_end": 5, "content": "new line 5"}
-                ]
-            }
+            "revisions": [
+                {"line_start": 1, "line_end": 1, "content": "new line 1"},
+                {"line_start": 5, "line_end": 5, "content": "new line 5"}
+            ]
         })
         calls = parse_tool_calls(response)
         self.assertEqual(len(calls), 1)
@@ -163,7 +161,7 @@ class TestJsonParserEdgeCases(unittest.TestCase):
     def test_json_with_special_chars_in_rationale(self):
         response = json.dumps({
             "tool": "task_completed",
-            "params": {"summary": "Added: divide(a, b) — handles zero, returns float"},
+            "summary": "Added: divide(a, b) — handles zero, returns float",
             "rationale": "Verified with check_syntax"
         })
         calls = parse_tool_calls(response)
@@ -204,13 +202,13 @@ class TestStripCodeBlocks(unittest.TestCase):
 
 class TestIsDoneTaskCompleted(unittest.TestCase):
     def test_task_completed_tool_call(self):
-        response = json.dumps({"tool": "task_completed", "params": {"summary": "Added divide function"}})
+        response = json.dumps({"tool": "task_completed", "summary": "Added divide function"})
         done, summary = is_done(response)
         self.assertTrue(done)
         self.assertEqual(summary, "Added divide function")
 
     def test_no_completion(self):
-        response = json.dumps({"tool": "read_file", "params": {"path": "src/main.py"}})
+        response = json.dumps({"tool": "read_file", "path": "src/main.py"})
         done, summary = is_done(response)
         self.assertFalse(done)
         self.assertEqual(summary, "")
@@ -226,24 +224,24 @@ class TestIsDoneTaskCompleted(unittest.TestCase):
         self.assertEqual(summary, "")
 
     def test_task_completed_with_special_chars(self):
-        response = json.dumps({"tool": "task_completed", "params": {"summary": "Added: divide(a, b) — handles zero"}})
+        response = json.dumps({"tool": "task_completed", "summary": "Added: divide(a, b) — handles zero"})
         done, summary = is_done(response)
         self.assertTrue(done)
         self.assertIn("divide", summary)
 
     def test_task_completed_empty_summary(self):
-        response = json.dumps({"tool": "task_completed", "params": {"summary": ""}})
+        response = json.dumps({"tool": "task_completed", "summary": ""})
         done, summary = is_done(response)
         self.assertTrue(done)
         self.assertEqual(summary, "")
 
     def test_done_in_param_value_not_detected(self):
-        response = json.dumps({"tool": "write_file", "params": {"content": "Some text [DONE] more text"}})
+        response = json.dumps({"tool": "write_file", "content": "Some text [DONE] more text"})
         done, summary = is_done(response)
         self.assertFalse(done)
 
     def test_task_completed_with_markdown_wrapped(self):
-        response = "```json\n{\"tool\": \"task_completed\", \"params\": {\"summary\": \"Summary\"}}\n```"
+        response = "```json\n{\"tool\": \"task_completed\", \"summary\": \"Summary\"}\n```"
         done, summary = is_done(response)
         self.assertTrue(done)
         self.assertEqual(summary, "Summary")
@@ -278,7 +276,8 @@ class TestTruncation(unittest.TestCase):
     def test_truncation_with_filter_hint(self):
         content, was_truncated = truncate_tool_result("x" * 500, 100, "list_directory")
         self.assertTrue(was_truncated)
-        self.assertIn("list_directory_deep", content)
+        self.assertIn("list_directory", content)
+        self.assertIn("depth", content)
 
     def test_truncation_no_hint_for_unsupported_tool(self):
         content, was_truncated = truncate_tool_result("x" * 500, 100, "read_file")
@@ -324,12 +323,14 @@ class TestTruncation(unittest.TestCase):
     def test_search_files_filter_hint(self):
         content, was_truncated = truncate_tool_result("x" * 100, 50, "search_files")
         self.assertTrue(was_truncated)
-        self.assertIn("search_files_dir", content)
+        self.assertIn("search_files", content)
+        self.assertIn("directory", content)
 
     def test_grep_code_filter_hint(self):
         content, was_truncated = truncate_tool_result("x" * 100, 50, "grep_code")
         self.assertTrue(was_truncated)
-        self.assertIn("grep_code_dir", content)
+        self.assertIn("grep_code", content)
+        self.assertIn("directory", content)
 
 
 # ====================================================================
@@ -781,9 +782,8 @@ class TestSingletonRegistry(unittest.TestCase):
         tools = registry.list_tools()
         tool_names = [t['name'] for t in tools]
         expected_tools = [
-            'list_directory', 'list_directory_deep', 'search_files', 'search_files_dir',
-            'grep_code', 'grep_code_dir', 'read_file', 'read_file_range',
-            'write_file', 'edit_file', 'delete_file',
+            'list_directory', 'search_files', 'grep_code',
+            'read_file', 'read_full_file', 'write_file', 'edit_file', 'delete_file',
             'decompile_jar', 'check_syntax', 'create_tool',
             'respond_to_user', 'request_user_input', 'task_completed',
         ]
@@ -878,7 +878,8 @@ def _make_engine(tmpdir, max_steps=10, max_context_tokens=0,
 
 
 def _json_response(tool_name, params, rationale=None):
-    obj = {"tool": tool_name, "params": params}
+    obj = {"tool": tool_name}
+    obj.update(params)
     if rationale:
         obj["rationale"] = rationale
     return json.dumps(obj)
