@@ -110,12 +110,12 @@ class TestJsonParserEdgeCases(unittest.TestCase):
         self.assertEqual(calls[0][1]["content"], "Hello 世界 🌍")
 
     def test_markdown_wrapped_json(self):
-        response = "```json\n{\"tool\": \"read_file\", \"params\": {\"path\": \"test.txt\"}}\n```"
+        response = "```json\n{\"tool\": \"read_file\", \"path\": \"test.txt\"}\n```"
         calls = parse_tool_calls(response)
         self.assertEqual(len(calls), 1)
 
     def test_markdown_wrapped_json_without_lang(self):
-        response = "```\n{\"tool\": \"read_file\", \"params\": {\"path\": \"test.txt\"}}\n```"
+        response = "```\n{\"tool\": \"read_file\", \"path\": \"test.txt\"}\n```"
         calls = parse_tool_calls(response)
         self.assertEqual(len(calls), 1)
 
