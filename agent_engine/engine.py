@@ -692,7 +692,7 @@ CRITICAL: You MUST take at least one tool call before using task_completed. You 
 
 -RULES:
 - ALWAYS use read_file before edit_file. edit_file now uses line-number ranges — read files to see line numbers, then specify which lines to replace.
-- edit_file takes a "revisions" parameter: an array of objects with "line_start", "line_end" (1-indexed, inclusive), and "content" (the replacement text).
+- edit_file takes flat parameters: path, line_start (int), line_end (int), content (string).
 - read_file is your default file reader — it includes size info (chars, lines, bytes) in its summary. If the file is large, its content may be truncated but the summary tells you the full size.
 - When a file is critical to understanding the task and its size (from read_file's summary) is under ~20000 characters, prefer read_full_file to get the complete content in one call rather than risking truncated output with read_file.
 - Use read_full_file when you need the complete file to make informed editing decisions — for example, when you need to see the full structure of a config file, a small module, or a file where context from the end is needed to edit the beginning correctly.
@@ -794,7 +794,7 @@ TOOL FAILURE HANDLING (CRITICAL - READ CAREFULLY):
 - When success is false, the "error" field contains the specific reason for failure.
 - If a tool fails, you MUST retry with a corrected approach. Do NOT ignore the error and continue.
 - For write_file/edit_file failures: re-read the file first to get the current content, then retry with the correct parameters.
-- For edit_file failures: read the file again to see the current line numbers, then specify the correct line range in your revisions.
+- For edit_file failures: read the file again to see the current line numbers, then specify the correct line_start/line_end/content.
 - For create_tool failures: fix the code or parameters based on the error message and retry.
 - For delete_file failures: verify the file exists and is not a backup file before retrying.
 - NEVER proceed as if a failed tool succeeded. Always address the error before moving on.

@@ -9,7 +9,7 @@ from agent_engine.tools.base import BaseTool, ToolResult
 from agent_engine.security import ensure_under_root
 
 
-def _to_int(val: Any, field: str, rev_idx: int) -> Optional[int]:
+def _to_int(val: Any, field: str) -> Optional[int]:
     """Convert a value to int, returning None on failure."""
     try:
         return int(val)
@@ -20,50 +20,46 @@ def _to_int(val: Any, field: str, rev_idx: int) -> Optional[int]:
 class EditFileTool(BaseTool):
     name = "edit_file"
     description = (
-        "Make a targeted edit to an existing file using line-number ranges. "
-        "Read the file first to see line numbers, then specify revisions as "
-        "an array of {line_start, line_end, content}. "
+        "Make a targeted edit to an existing file. "
+        "Read the file first to see line numbers, then specify the edit "
+        "using line_start, line_end, and content. "
         "line_start and line_end are 1-indexed and inclusive. "
         "The content replaces lines line_start through line_end. "
         "Use read_file to get the file with line numbers before editing."
     )
     parameters = {
         "path": "string",
-        "revisions": "array of {line_start, line_end, content} objects"
+        "line_start": "int",
+        "line_end": "int",
+        "content": "string"
     }
 
     def execute(self, params: Dict[str, Any]) -> ToolResult:
         path = ensure_under_root(params["path"], self.root_dir)
 
-        # Validate required parameters
-        if "revisions" not in params or not params["revisions"]:
-            return ToolResult(False, "", error="Missing required parameter 'revisions'. Provide an array of line-range edits: [{\"line_start\": 1, \"line_end\": 5, \"content\": \"new text\"}]. Use read_file first to see line numbers.")
+        # Build a single revision from flat params
+        line_start_raw = params.get("line_start")
+        line_end_raw = params.get("line_end")
+        content_raw = params.get("content", "")
 
-        revisions = params["revisions"]
-        if not isinstance(revisions, list) or len(revisions) == 0:
-            return ToolResult(False, "", error="'revisions' must be a non-empty array of edit objects. Each object needs: line_start, line_end, content.")
+        if line_start_raw is None or line_end_raw is None:
+            return ToolResult(False, "", error="Missing required parameters: line_start (int), line_end (int), content (string). Use read_file first to see line numbers.")
 
-        # Validate and convert each revision
-        for i, rev in enumerate(revisions):
-            if not isinstance(rev, dict):
-                return ToolResult(False, "", error=f"Revision {i} is not an object. Each revision needs: line_start (int), line_end (int), content (string).")
-            if "line_start" not in rev or "line_end" not in rev or "content" not in rev:
-                return ToolResult(False, "", error=f"Revision {i} missing required fields. Each needs: line_start, line_end, content.")
+        ls = _to_int(line_start_raw, "line_start")
+        le = _to_int(line_end_raw, "line_end")
 
-            ls = _to_int(rev["line_start"], "line_start", i)
-            le = _to_int(rev["line_end"], "line_end", i)
-            if ls is None:
-                return ToolResult(False, "", error=f"Revision {i}: line_start must be an integer.")
-            if le is None:
-                return ToolResult(False, "", error=f"Revision {i}: line_end must be an integer.")
-            if ls < 1:
-                return ToolResult(False, "", error=f"Revision {i}: line_start must be >= 1.")
-            if le < ls:
-                return ToolResult(False, "", error=f"Revision {i}: line_end ({le}) must be >= line_start ({ls}).")
+        if ls is None:
+            return ToolResult(False, "", error="line_start must be an integer.")
+        if le is None:
+            return ToolResult(False, "", error="line_end must be an integer.")
+        if ls < 1:
+            return ToolResult(False, "", error="line_start must be >= 1.")
+        if le < ls:
+            return ToolResult(False, "", error=f"line_end ({le}) must be >= line_start ({ls}).")
 
-            rev["line_start"] = ls
-            rev["line_end"] = le
-            rev["content"] = str(rev["content"])
+        content = str(content_raw)
+
+        revisions = [{"line_start": ls, "line_end": le, "content": content}]
 
         # Read the file
         if not os.path.isfile(path):
@@ -77,35 +73,31 @@ class EditFileTool(BaseTool):
 
         total_lines = len(original_lines)
 
-        # Validate all line ranges against file size
-        for i, rev in enumerate(revisions):
-            if rev["line_start"] > total_lines:
-                return ToolResult(False, "", error=f"Revision {i}: line_start={rev['line_start']} is beyond the file's {total_lines} lines. Re-read the file to see current line numbers.")
-            if rev["line_end"] > total_lines:
-                return ToolResult(False, "", error=f"Revision {i}: line_end={rev['line_end']} exceeds the file's {total_lines} lines. Re-read the file to see current line numbers.")
+        # Validate line ranges against file size
+        if ls > total_lines:
+            return ToolResult(False, "", error=f"line_start={ls} is beyond the file's {total_lines} lines. Re-read the file to see current line numbers.")
+        if le > total_lines:
+            return ToolResult(False, "", error=f"line_end={le} exceeds the file's {total_lines} lines. Re-read the file to see current line numbers.")
 
-        # Apply edits from bottom to top to preserve line numbers
-        content_lines = list(original_lines)  # working copy
-        for rev in sorted(revisions, key=lambda r: r["line_start"], reverse=True):
-            # Convert 1-indexed to 0-indexed
-            start_idx = rev["line_start"] - 1
-            end_idx = rev["line_end"]  # exclusive in 0-indexed
+        # Apply the edit (bottom-to-top order; only one revision)
+        content_lines = list(original_lines)
+        start_idx = ls - 1
+        end_idx = le  # exclusive in 0-indexed
 
-            # Replace lines[start_idx:end_idx] with new content
-            new_lines = rev["content"].splitlines(keepends=True)
-            if new_lines and not new_lines[-1].endswith('\n') and new_lines[-1]:
-                new_lines[-1] += '\n'
-            elif not new_lines and rev["content"] == '':
-                new_lines = []
+        new_lines = content.splitlines(keepends=True)
+        if new_lines and not new_lines[-1].endswith('\n') and new_lines[-1]:
+            new_lines[-1] += '\n'
+        elif not new_lines and content == '':
+            new_lines = []
 
-            content_lines[start_idx:end_idx] = new_lines
+        content_lines[start_idx:end_idx] = new_lines
 
         # Write the new content
         new_content = ''.join(content_lines)
         original_content = ''.join(original_lines)
 
         if new_content == original_content:
-            return ToolResult(False, "", error="The proposed edits would not change the file. Adjust the line ranges or content.")
+            return ToolResult(False, "", error="The proposed edit would not change the file. Adjust the line ranges or content.")
 
         # Write atomically
         tmp_path = path + '.tmp_edit'
@@ -128,5 +120,5 @@ class EditFileTool(BaseTool):
         if written != new_content:
             return ToolResult(False, "", error="File verification failed: written content does not match")
 
-        return ToolResult(True, f"Edited {params['path']} ({len(revisions)} revision(s) applied)",
-                          summary=f"Applied {len(revisions)} revision(s) to: {params['path']}")
+        return ToolResult(True, f"Edited {params['path']}",
+                          summary=f"Applied edit to: {params['path']}")

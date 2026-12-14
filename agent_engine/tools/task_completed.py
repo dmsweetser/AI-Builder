@@ -7,16 +7,11 @@ from agent_engine.tools.base import BaseTool, ToolResult
 
 class TaskCompletedTool(BaseTool):
     """Signals that the task is complete and provides a summary."""
-    
+
     name = "task_completed"
-    description = ("Signals that the task is complete. Provide a summary of all changes made.")
-    parameters = {
-        "summary": {
-            "type": "string",
-            "description": "A summary of all changes made during this task."
-        }
-    }
-    
+    description = "Signals that the task is complete. Provide a summary of all changes made."
+    parameters = {"summary": "string"}
+
     def execute(self, params: Dict[str, Any]) -> ToolResult:
         summary = params.get("summary", "Task completed.")
         return ToolResult(

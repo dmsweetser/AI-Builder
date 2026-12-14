@@ -75,13 +75,15 @@ class TestJsonParserEdgeCases(unittest.TestCase):
     def test_json_with_rationale(self):
         response = json.dumps({
             "tool": "edit_file",
-            "revisions": [{"line_start": 1, "line_end": 1, "content": "new"}],
+            "line_start": 1,
+            "line_end": 1,
+            "content": "new",
             "rationale": "Updating line 1"
         })
         calls = parse_tool_calls(response)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], 'edit_file')
-        self.assertEqual(calls[0][1]['revisions'][0]['line_start'], 1)
+        self.assertEqual(calls[0][1]['line_start'], 1)
         self.assertEqual(calls[0][2], 'Updating line 1')
 
     def test_json_with_newline_escape(self):
@@ -147,16 +149,14 @@ class TestJsonParserEdgeCases(unittest.TestCase):
 
     def test_json_with_nested_object_in_params(self):
         response = json.dumps({
-            "tool": "edit_file",
-            "revisions": [
-                {"line_start": 1, "line_end": 1, "content": "new line 1"},
-                {"line_start": 5, "line_end": 5, "content": "new line 5"}
-            ]
+            "tool": "write_file",
+            "path": "test.txt",
+            "content": "hello\nworld"
         })
         calls = parse_tool_calls(response)
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0], 'edit_file')
-        self.assertEqual(len(calls[0][1]['revisions']), 2)
+        self.assertEqual(calls[0][0], 'write_file')
+        self.assertEqual(calls[0][1]['path'], 'test.txt')
 
     def test_json_with_special_chars_in_rationale(self):
         response = json.dumps({
@@ -546,9 +546,9 @@ class TestFileSystemTools(unittest.TestCase):
             tool = EditFileTool(tmpdir)
             r = tool.execute({
                 'path': 'edit_test.py',
-                'revisions': [
-                    {'line_start': 2, 'line_end': 2, 'content': 'y = 3\nz = 4'}
-                ],
+                'line_start': 2,
+                'line_end': 2,
+                'content': 'y = 3\nz = 4',
             })
             self.assertTrue(r.success)
             with open(test_file, 'r') as f:
@@ -559,21 +559,30 @@ class TestFileSystemTools(unittest.TestCase):
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
-    def test_edit_file_multiple_revisions(self):
+    def test_edit_file_multiple_calls(self):
+        """Test calling edit_file multiple times (one edit per call)."""
         tmpdir = tempfile.mkdtemp()
         try:
             test_file = os.path.join(tmpdir, 'edit_multi.py')
             with open(test_file, 'w') as f:
                 f.write('a = 1\nb = 2\nc = 3\nd = 4\n')
             tool = EditFileTool(tmpdir)
-            r = tool.execute({
+            # First call: edit line 1
+            r1 = tool.execute({
                 'path': 'edit_multi.py',
-                'revisions': [
-                    {'line_start': 1, 'line_end': 1, 'content': 'a = 10'},
-                    {'line_start': 4, 'line_end': 4, 'content': 'd = 40'},
-                ],
+                'line_start': 1,
+                'line_end': 1,
+                'content': 'a = 10',
             })
-            self.assertTrue(r.success)
+            self.assertTrue(r1.success)
+            # Second call: edit line 4
+            r2 = tool.execute({
+                'path': 'edit_multi.py',
+                'line_start': 4,
+                'line_end': 4,
+                'content': 'd = 40',
+            })
+            self.assertTrue(r2.success)
             with open(test_file, 'r') as f:
                 content = f.read()
             self.assertIn('a = 10', content)
@@ -592,9 +601,9 @@ class TestFileSystemTools(unittest.TestCase):
             tool = EditFileTool(tmpdir)
             r = tool.execute({
                 'path': 'edit_fail.py',
-                'revisions': [
-                    {'line_start': 5, 'line_end': 5, 'content': 'replacement'}
-                ],
+                'line_start': 5,
+                'line_end': 5,
+                'content': 'replacement',
             })
             self.assertFalse(r.success)
             self.assertIn('beyond', r.error.lower())
