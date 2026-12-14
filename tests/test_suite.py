@@ -30,7 +30,7 @@ from agent_engine.tools.base import ToolResult, BaseTool
 from agent_engine.engine import (
     LLMClient, parse_tool_calls, is_done, build_user_prompt,
     build_system_prompt, AgentEngine, _estimate_tokens,
-    _strip_code_blocks, truncate_tool_result,
+    _strip_non_json_code_blocks, truncate_tool_result,
 )
 from agent_engine.tools.list_directory import ListDirectoryTool
 from agent_engine.tools.read_file import ReadFileTool
@@ -170,30 +170,52 @@ class TestJsonParserEdgeCases(unittest.TestCase):
         self.assertEqual(calls[0][1]['summary'], "Added: divide(a, b) — handles zero, returns float")
 
 
-class TestStripCodeBlocks(unittest.TestCase):
-    def test_fenced_block_stripped(self):
+class TestStripNonJsonCodeBlocks(unittest.TestCase):
+    """Tests for _strip_non_json_code_blocks.
+
+    New behavior: code blocks containing a valid JSON object are preserved
+    (so tool calls wrapped in markdown code blocks are still extractable).
+    Code blocks with non-JSON content (e.g. python code) are stripped.
+    """
+    def test_non_json_fenced_block_stripped(self):
         response = "Some text\n```python\n[tool call here]\n```\nMore text"
-        result = _strip_code_blocks(response)
+        result = _strip_non_json_code_blocks(response)
         self.assertNotIn('[tool call here]', result)
         self.assertIn('Some text', result)
 
     def test_inline_code_preserved(self):
         response = 'Use `write_file` for writing, then [tool call]'
-        result = _strip_code_blocks(response)
+        result = _strip_non_json_code_blocks(response)
         self.assertIn('write_file', result)
 
     def test_empty_response(self):
-        self.assertEqual(_strip_code_blocks(""), "")
+        self.assertEqual(_strip_non_json_code_blocks(""), "")
 
     def test_only_whitespace(self):
-        self.assertEqual(_strip_code_blocks("   \n\n  "), "   \n\n  ")
+        self.assertEqual(_strip_non_json_code_blocks("   \n\n  "), "   \n\n  ")
 
-    def test_multiple_fenced_blocks(self):
+    def test_json_fenced_block_preserved(self):
+        """JSON-containing code blocks are kept so tool calls are extractable."""
         response = "```json\n{\"tool\": \"a\"}\n```\nText\n```json\n{\"tool\": \"b\"}\n```"
-        result = _strip_code_blocks(response)
-        self.assertNotIn('"tool": "a"', result)
-        self.assertNotIn('"tool": "b"', result)
+        result = _strip_non_json_code_blocks(response)
+        self.assertIn('"tool": "a"', result)
+        self.assertIn('"tool": "b"', result)
         self.assertIn('Text', result)
+
+    def test_json_in_json_tag_preserved(self):
+        """Markdown-wrapped JSON tool calls should be preserved."""
+        response = '```json\n{"tool": "read_full_file", "path": "test.py"}\n```'
+        result = _strip_non_json_code_blocks(response)
+        self.assertIn('"tool": "read_full_file"', result)
+        self.assertIn('"path": "test.py"', result)
+
+    def test_mixed_blocks(self):
+        """Python block stripped, JSON block preserved."""
+        response = '```python\nprint("hi")\n```\n```json\n{"tool": "x"}\n```'
+        result = _strip_non_json_code_blocks(response)
+        self.assertNotIn('print("hi")', result)
+        self.assertIn('"tool": "x"', result)
+
 
 
 # ====================================================================

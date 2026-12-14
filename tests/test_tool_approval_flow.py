@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from agent_engine.engine import (
     AgentEngine, parse_tool_calls, is_done,
-    _strip_code_blocks,
+    _strip_non_json_code_blocks,
 )
 from agent_engine.tools import get_registry, _reset_registry, ToolRegistry
 from agent_engine.tools.base import ToolResult, BaseTool

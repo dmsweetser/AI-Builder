@@ -33,12 +33,14 @@ def _has_complete_json_object(text: str) -> bool:
 
     Tracks brace depth and string state to avoid false positives from
     '}' characters inside strings or nested objects. Returns True only
-    when a complete JSON object (depth returns to 0) is present.
+    when a complete JSON object (depth returns to 0) is present AND
+    the extracted substring is valid JSON.
     """
     depth = 0
     in_string = False
     escape_next = False
-    for ch in text:
+    start = None
+    for i, ch in enumerate(text):
         if escape_next:
             escape_next = False
             continue
@@ -51,17 +53,31 @@ def _has_complete_json_object(text: str) -> bool:
             if ch == '"':
                 in_string = True
             elif ch == '{':
+                if depth == 0:
+                    start = i
                 depth += 1
             elif ch == '}':
                 depth -= 1
-                if depth == 0:
-                    return True
+                if depth == 0 and start is not None:
+                    candidate = text[start:i + 1]
+                    try:
+                        json.loads(candidate)
+                        return True
+                    except json.JSONDecodeError:
+                        pass
             elif ch == '[':
+                if depth == 0:
+                    start = i
                 depth += 1  # Track arrays at top level too
             elif ch == ']':
                 depth -= 1
-                if depth == 0:
-                    return True
+                if depth == 0 and start is not None:
+                    candidate = text[start:i + 1]
+                    try:
+                        json.loads(candidate)
+                        return True
+                    except json.JSONDecodeError:
+                        pass
     return False
 
 
@@ -826,22 +842,48 @@ STEP 1: Use list_directory to explore the project structure. Do NOT use task_com
     return prompt
 
 
-def _strip_code_blocks(response: str) -> str:
-    """Strip fenced code blocks (```...```) from response.
+def _strip_non_json_code_blocks(response: str) -> str:
+    """Strip fenced code blocks that do NOT contain a valid JSON object.
 
-    Prevents the parser from extracting tool call blocks that appear inside
-    code examples in the LLM's response.
+    Code blocks containing a JSON object (e.g. ```json { "tool": "x" }```)
+    are preserved so the parser can extract tool calls.  Code blocks that
+    contain only non-JSON content (e.g. ```python print("hello")```) are
+    stripped to prevent the parser from extracting false-positive tool calls
+    from code examples embedded in the LLM's response.
 
-    NOTE: We intentionally do NOT strip inline code blocks (`...`) because
-    doing so would remove backtick-delimited text from the LLM's rationale
-    (e.g. "Compiling `class.cs`" would become "Compiling "). Fenced blocks
-    are sufficient to prevent false-positive tool call extraction from code
-    examples, while inline code preserves the rationale's content intact.
+    NOTE: We intentionally do NOT strip inline code blocks (`` `...` ``)
+    because doing so would remove backtick-delimited text from the LLM's
+    rationale (e.g. "Compiling `class.cs`" would become "Compiling ").
+    Fenced blocks are sufficient to prevent false-positive tool call
+    extraction from code examples, while inline code preserves the
+    rationale's content intact.
     """
-    # Strip fenced code blocks: ```...```
-    result = re.sub(r'```[\s\S]*?```', '', response)
-    # NOTE: We no longer strip inline code blocks (`...`) — see docstring.
-    return result
+    # Match ALL fenced code blocks (any language tag or bare ````)
+    result_parts: List[str] = []
+    last_end = 0
+    for m in re.finditer(r'```[\s\S]*?```', response):
+        # Always add text between last match and this one
+        if m.start() > last_end:
+            result_parts.append(response[last_end:m.start()])
+        block = m.group(0)
+        # Strip opening ``` and closing ``` to get inner content
+        inner = block[3:-3]
+        inner_stripped = inner.lstrip()
+        # Remove optional language tag (e.g. "json\n", "python\n")
+        if '\n' in inner_stripped:
+            first_line, _, rest = inner_stripped.partition('\n')
+            tag = first_line.strip().lower()
+            if tag in ('json', 'python', 'javascript', 'typescript', 'bash',
+                       'sh', 'shell', 'plaintext', 'text', 'code', ''):
+                inner = rest
+        # Try to find a JSON object inside the block
+        if _has_complete_json_object(inner):
+            # Keep the inner content (stripped of fence delimiters and tag)
+            result_parts.append(inner)
+        # else: drop this block entirely (stripped)
+        last_end = m.end()
+    result_parts.append(response[last_end:])
+    return ''.join(result_parts)
 
 
 
@@ -1479,7 +1521,7 @@ class AgentEngine:
 
                 # Strip code blocks first to prevent extracting tool calls from
                 # code examples embedded in the response.
-                cleaned = _strip_code_blocks(response)
+                cleaned = _strip_non_json_code_blocks(response)
 
                 # Parse tool calls using JSON format
                 tool_calls = parse_tool_calls(cleaned)
