@@ -630,9 +630,12 @@ def truncate_tool_result(content: str, max_length: int, tool_name: str) -> Tuple
     if max_length <= 0 or len(content) <= max_length:
         return content, False
 
+    # Count lines for richer truncation feedback
+    total_lines = content.count('\n') + (1 if content and not content.endswith('\n') else 0)
+    truncated_lines = content[:max_length].count('\n') + (1 if max_length > 0 and not content[:max_length].endswith('\n') else 0)
     # Keep first N chars + last 200 for context
     truncated = content[:max_length] + "\n\n... [TRUNCATED - output was too long, "
-    truncated += f"showing first {max_length} of {len(content)} characters]"
+    truncated += f"showing first {max_length} of {len(content)} characters ({truncated_lines} of {total_lines} lines)]"
 
     # Add guidance on how to filter
     filter_hint = TOOLS_WITH_FILTERS.get(tool_name)
