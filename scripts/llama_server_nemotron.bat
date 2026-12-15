@@ -4,6 +4,8 @@ REM AI-Builder -- llama.cpp Server (Windows) -- Nemotron-3-Nano-30B-A3B
 REM No model variables, no functions. Everything literal. TLS ignored (-k).
 REM ===========================================================================
 
+setlocal enabledelayedexpansion
+
 cd /d "%~dp0" || ( echo [error] Could not cd. & exit /b 1 )
 
 set "HAS_CUDA=0"
