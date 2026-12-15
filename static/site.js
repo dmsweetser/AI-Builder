@@ -52,6 +52,7 @@ async function initUI() {
         .catch(function(err) { console.warn('Failed to load tools status:', err); });
 
     renderProjects();
+    loadKBDomains();
     loadChats();
 
     if (_pollInterval) clearInterval(_pollInterval);
@@ -67,9 +68,9 @@ async function initUI() {
 
     // Fade out loading screen after minimum time or when state is ready
     setTimeout(() => {
-        if (loadingScreen) {
-            alert('got here');
-            loadingScreen.classList.add('fade-out');
+        const ls = document.getElementById('loading-screen');
+        if (ls) {
+            ls.classList.add('fade-out');
         }
     }, 3000);
 }
@@ -900,9 +901,14 @@ document.addEventListener('DOMContentLoaded', function() {
                 .catch(function(err) { console.error('Failed to create project:', err); });
         });
     }
-
-    initUI();
 });
+
+// Initialize UI (script is at end of body, so DOMContentLoaded may have already fired)
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initUI);
+} else {
+    initUI();
+}
 
 // ============================================================
 // Knowledge Base Tab
@@ -1042,23 +1048,4 @@ function exportKB(format) {
         showNotification('Export failed: ' + err.message, 'error');
     });
 }
-
-function initUI() {
-    // ... existing code ...
-    // Load KB domains on state load
-    var origInit = window.initUI;
-    window.initUI = function() {
-        if (origInit) origInit();
-        loadKBDomains();
-    };
-}
-
-// Fallback: if initUI is already defined, just add KB loading
-(function() {
-    var origInit = window.initUI;
-    window.initUI = function() {
-        if (origInit) origInit();
-        loadKBDomains();
-    };
-})();
 

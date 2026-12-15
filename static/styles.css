@@ -210,6 +210,17 @@ body {
     text-align: center;
 }
 
+#moose {
+    font-size: 8px;
+    line-height: 1.1;
+    color: var(--mc-diamond);
+    text-shadow: 1px 1px 0 #000;
+    margin-bottom: 8px;
+    padding: 8px 0;
+    border-bottom: 2px solid var(--mc-border);
+    letter-spacing: 1px;
+}
+
 /* === Main Content === */
 .main-content {
     flex: 1;
