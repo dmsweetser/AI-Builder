@@ -9,12 +9,7 @@
 
 <body>
     <!-- Loading Screen -->
-    <div id="loading-screen">
-        <div class="loading-text">LOADING</div>
-        <div class="loading-bar-container">
-            <div class="loading-bar"></div>
-        </div>
-    </div>
+    {% include "loading_screen.html" %}
 
     <div class="app-layout">
         <!-- Sidebar -->
@@ -185,6 +180,10 @@
                         <div class="setting-row">
                             <label for="set-max-tool-result-length">Max Tool Result Length</label>
                             <input type="number" id="set-max-tool-result-length" name="max_tool_result_length" value="10000">
+                        </div>
+                        <div class="setting-row">
+                            <label for="set-max-context-tokens">Max Context Tokens (0=unlimited)</label>
+                            <input type="number" id="set-max-context-tokens" name="max_context_tokens" value="0" placeholder="e.g. 32000">
                         </div>
                         <!-- Full-width path fields -->
                         <div class="setting-row full-width">

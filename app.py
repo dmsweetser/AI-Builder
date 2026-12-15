@@ -115,6 +115,7 @@ def _load_settings_unlocked():
     loaded.setdefault('max_steps', 500)
     loaded.setdefault('timeout', 7200)
     loaded.setdefault('max_tool_result_length', 10000)
+    loaded.setdefault('max_context_tokens', 0)
     loaded.setdefault('root_directory', "")
     loaded.setdefault('jd_cli_path', "")
     loaded.setdefault('java_home', "")

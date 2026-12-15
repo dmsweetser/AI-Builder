@@ -8,6 +8,27 @@ let _showArchived = false; // Filter toggle (kept in memory only)
 let currentProjectId = null; // Currently selected project
 let chatId = null;         // Currently open chat
 let AVAILABLE_TOOLS = [];  // All tool names (loaded from backend)
+let _loadingScreenEl = null; // Cached reference to loading screen element
+
+// === Loading Screen Helpers ===
+function _showLoadingScreen() {
+    if (!_loadingScreenEl) _loadingScreenEl = document.getElementById('loading-screen');
+    if (_loadingScreenEl) {
+        _loadingScreenEl.classList.remove('fade-out');
+    }
+}
+
+function _hideLoadingScreen() {
+    if (!_loadingScreenEl) _loadingScreenEl = document.getElementById('loading-screen');
+    if (_loadingScreenEl) {
+        _loadingScreenEl.classList.add('fade-out');
+        setTimeout(function() {
+            if (_loadingScreenEl && _loadingScreenEl.parentNode) {
+                _loadingScreenEl.parentNode.removeChild(_loadingScreenEl);
+            }
+        }, 500);
+    }
+}
 
 // === Core State Fetch ===
 async function fetchState() {
@@ -25,6 +46,11 @@ async function fetchState() {
 
 // === Init ===
 async function initUI() {
+    // Loading screen: show for at least 2.5s so the moose gets a moment
+    const loadingScreen = document.getElementById('loading-screen');
+    const minLoadTime = 2500; // 2.5 seconds minimum
+    const loadStartTime = Date.now();
+
     await fetchState();
 
     fetch('/api/tools/status')
@@ -62,6 +88,20 @@ async function initUI() {
             else if (panelId === 'chat-panel') loadChats();
         }
     }, 5000);
+
+    // Fade out loading screen after minimum time or when state is ready
+    const elapsed = Date.now() - loadStartTime;
+    const remaining = Math.max(0, minLoadTime - elapsed);
+    setTimeout(() => {
+        if (loadingScreen) {
+            loadingScreen.classList.add('fade-out');
+            setTimeout(() => {
+                if (loadingScreen.parentNode) {
+                    loadingScreen.parentNode.removeChild(loadingScreen);
+                }
+            }, 500);
+        }
+    }, remaining);
 }
 
 // === Tab Management ===
@@ -311,16 +351,24 @@ function selectProject(projectId) {
     document.getElementById('project-details-panel').classList.add('active');
     window.scrollTo(0, 0);
 
+    // Show loading screen while project data loads
+    _showLoadingScreen();
+
     var project = (_uiState.projects || []).find(function(p) { return p.id === projectId; });
     if (!project) {
         fetch('/api/projects/' + projectId)
             .then(function(r) { return r.json(); })
             .then(function(proj) {
                 _populateProjectForm(proj);
+                _hideLoadingScreen();
             })
-            .catch(function(err) { console.error('Failed to load project details:', err); });
+            .catch(function(err) {
+                console.error('Failed to load project details:', err);
+                _hideLoadingScreen();
+            });
     } else {
         _populateProjectForm(project);
+        _hideLoadingScreen();
     }
 }
 
@@ -672,6 +720,7 @@ function loadSettingsUI() {
     set('set-max-steps', settings.max_steps || '50');
     set('set-timeout', settings.timeout || '3600');
     set('set-max-tool-result-length', settings.max_tool_result_length || '10000');
+    set('set-max-context-tokens', settings.max_context_tokens || '0');
     set('set-root-dir', settings.root_directory || '');
     set('set-jd-cli', settings.jd_cli_path || '');
     set('set-java-home', settings.java_home || '');
@@ -692,6 +741,7 @@ function saveSettings() {
         max_steps: document.getElementById('set-max-steps').value,
         timeout: document.getElementById('set-timeout').value,
         max_tool_result_length: document.getElementById('set-max-tool-result-length').value,
+        max_context_tokens: document.getElementById('set-max-context-tokens').value,
         shared_tools_dir: document.getElementById('set-shared-tools-dir').value,
     };
     fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings) })

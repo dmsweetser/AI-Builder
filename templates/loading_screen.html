@@ -1,0 +1,558 @@
+<style>
+/* === Loading Screen === */
+#loading-screen {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(180deg, #0a0a1a 0%, #1a0a2e 30%, #2d1b4e 60%, #1a0a2e 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 10000;
+    transition: opacity 0.5s ease;
+    overflow: hidden;
+}
+
+#loading-screen::before {
+    content: '';
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 40%;
+    background: linear-gradient(0deg, rgba(30, 10, 50, 0.8) 0%, transparent 100%);
+    pointer-events: none;
+}
+
+#loading-screen.fade-out {
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* === Moose CSS Art === */
+.moose-container {
+    position: relative;
+    width: 280px;
+    height: 240px;
+    margin-bottom: 30px;
+}
+
+/* Body — main torso */
+.moose-body {
+    position: absolute;
+    width: 140px;
+    height: 90px;
+    left: 70px;
+    top: 80px;
+    background: linear-gradient(180deg, #8B6A3A 0%, #6A4A1A 100%);
+    border: 3px solid #5A3A1A;
+    border-radius: 4px;
+    animation: moose-breathe 2s ease-in-out infinite;
+}
+
+/* Shoulder humps (bull moose) */
+.moose-hump {
+    position: absolute;
+    width: 30px;
+    height: 25px;
+    background: linear-gradient(180deg, #8B6A3A 0%, #6A4A1A 100%);
+    border: 2px solid #5A3A1A;
+    border-radius: 50% 50% 0 0;
+}
+.moose-hump-left {
+    left: 100px;
+    top: 65px;
+}
+.moose-hump-right {
+    left: 150px;
+    top: 68px;
+}
+
+/* Neck */
+.moose-neck {
+    position: absolute;
+    width: 30px;
+    height: 70px;
+    left: 175px;
+    top: 20px;
+    background: linear-gradient(180deg, #8B6A3A 0%, #6A4A1A 100%);
+    border: 3px solid #5A3A1A;
+    border-radius: 4px;
+    transform: rotate(-5deg);
+    transform-origin: bottom center;
+}
+
+/* Dewlap (bell fold under neck) */
+.moose-dewlap {
+    position: absolute;
+    width: 20px;
+    height: 30px;
+    left: 182px;
+    top: 50px;
+    background: #6A4A1A;
+    border: 2px solid #5A3A1A;
+    border-radius: 0 0 50% 50%;
+    animation: moose-dewlap-sway 3s ease-in-out infinite;
+    transform-origin: top center;
+}
+
+/* Head */
+.moose-head {
+    position: absolute;
+    width: 50px;
+    height: 40px;
+    left: 185px;
+    top: 0px;
+    background: linear-gradient(180deg, #9B7A4A 0%, #6A4A1A 100%);
+    border: 3px solid #5A3A1A;
+    border-radius: 6px;
+    animation: moose-head-bob 0.8s ease-in-out infinite;
+}
+
+/* Eye */
+.moose-eye {
+    position: absolute;
+    width: 8px;
+    height: 8px;
+    left: 208px;
+    top: 12px;
+    background: #1A0A00;
+    border-radius: 50%;
+    animation: moose-eye-blink 3s ease-in-out infinite;
+}
+
+/* Eye shine */
+.moose-eye-shine {
+    position: absolute;
+    width: 3px;
+    height: 3px;
+    left: 210px;
+    top: 13px;
+    background: #fff;
+    border-radius: 50%;
+    animation: moose-eye-shine 3s ease-in-out infinite;
+}
+
+/* Ear */
+.moose-ear {
+    position: absolute;
+    width: 16px;
+    height: 10px;
+    left: 220px;
+    top: -2px;
+    background: #8B6A3A;
+    border: 2px solid #5A3A1A;
+    border-radius: 50%;
+    transform: rotate(-20deg);
+    animation: moose-ear-twitch 4s ease-in-out infinite;
+    transform-origin: bottom left;
+}
+
+/* Blush */
+.moose-blush {
+    position: absolute;
+    width: 8px;
+    height: 5px;
+    left: 200px;
+    top: 22px;
+    background: rgba(196, 144, 128, 0.6);
+    border-radius: 50%;
+    animation: moose-blush 2s ease-in-out infinite;
+}
+
+/* Teeth */
+.moose-teeth {
+    position: absolute;
+    width: 12px;
+    height: 6px;
+    left: 204px;
+    top: 34px;
+    background: #F5F5DC;
+    border: 1px solid #5A3A1A;
+    border-radius: 0 0 3px 3px;
+}
+
+/* Nostrils */
+.moose-nostril-left {
+    position: absolute;
+    width: 4px;
+    height: 4px;
+    left: 218px;
+    top: 22px;
+    background: #3E2723;
+    border-radius: 50%;
+    animation: moose-nostril-flare 1.5s ease-in-out infinite;
+}
+.moose-nostril-right {
+    position: absolute;
+    width: 4px;
+    height: 4px;
+    left: 224px;
+    top: 22px;
+    background: #3E2723;
+    border-radius: 50%;
+    animation: moose-nostril-flare 1.5s ease-in-out infinite;
+}
+
+/* Antlers */
+.moose-antler {
+    position: absolute;
+    width: 8px;
+    height: 45px;
+    background: linear-gradient(180deg, #A0B87A 0%, #8B6A3A 100%);
+    border: 2px solid #5A3A1A;
+    border-radius: 4px;
+}
+.moose-antler-left {
+    left: 190px;
+    top: -40px;
+    transform: rotate(-10deg);
+}
+.moose-antler-right {
+    left: 218px;
+    top: -40px;
+    transform: rotate(10deg);
+}
+
+/* Antler branches (palmate) */
+.moose-antler-branch {
+    position: absolute;
+    width: 20px;
+    height: 6px;
+    background: linear-gradient(90deg, #A0B87A 0%, #8B6A3A 100%);
+    border: 2px solid #5A3A1A;
+    border-radius: 3px;
+}
+.moose-antler-left .moose-antler-branch:nth-child(1) {
+    top: 10px;
+    left: -18px;
+    transform: rotate(-15deg);
+}
+.moose-antler-left .moose-antler-branch:nth-child(2) {
+    top: 22px;
+    left: -14px;
+    transform: rotate(-5deg);
+}
+.moose-antler-right .moose-antler-branch:nth-child(1) {
+    top: 10px;
+    left: 10px;
+    transform: rotate(15deg);
+}
+.moose-antler-right .moose-antler-branch:nth-child(2) {
+    top: 22px;
+    left: 8px;
+    transform: rotate(5deg);
+}
+
+/* Snout */
+.moose-snout {
+    position: absolute;
+    width: 35px;
+    height: 20px;
+    left: 195px;
+    top: 28px;
+    background: linear-gradient(180deg, #7A5A2A 0%, #5A3A1A 100%);
+    border: 2px solid #5A3A1A;
+    border-radius: 0 0 10px 10px;
+}
+
+/* Bell */
+.moose-bell {
+    position: absolute;
+    width: 14px;
+    height: 16px;
+    left: 190px;
+    top: 60px;
+    background: linear-gradient(180deg, #FCDB05 0%, #C4A004 100%);
+    border: 2px solid #5A3A1A;
+    border-radius: 50% 50% 40% 40%;
+    animation: moose-bell-swing 1.2s ease-in-out infinite;
+    transform-origin: top center;
+}
+.moose-bell::after {
+    content: '';
+    position: absolute;
+    width: 4px;
+    height: 4px;
+    left: 5px;
+    top: 10px;
+    background: #5A3A1A;
+    border-radius: 50%;
+}
+
+/* Legs */
+.moose-leg {
+    position: absolute;
+    width: 14px;
+    height: 55px;
+    background: linear-gradient(180deg, #8B6A3A 0%, #6A4A1A 100%);
+    border: 2px solid #5A3A1A;
+    border-radius: 0 0 4px 4px;
+}
+.moose-leg::after {
+    content: '';
+    position: absolute;
+    bottom: 0;
+    left: 1px;
+    width: 12px;
+    height: 8px;
+    background: #3E2723;
+    border-radius: 0 0 3px 3px;
+}
+.moose-leg-front-left {
+    left: 130px;
+    top: 160px;
+    animation: moose-leg-walk 0.8s ease-in-out infinite;
+    transform-origin: top center;
+}
+.moose-leg-front-right {
+    left: 150px;
+    top: 160px;
+    animation: moose-leg-walk 0.8s ease-in-out infinite;
+    animation-delay: 0.4s;
+    transform-origin: top center;
+}
+.moose-leg-back-left {
+    left: 85px;
+    top: 160px;
+    animation: moose-leg-walk 0.8s ease-in-out infinite;
+    animation-delay: 0.4s;
+    transform-origin: top center;
+}
+.moose-leg-back-right {
+    left: 105px;
+    top: 160px;
+    animation: moose-leg-walk 0.8s ease-in-out infinite;
+    transform-origin: top center;
+}
+
+/* Tail */
+.moose-tail {
+    position: absolute;
+    width: 8px;
+    height: 30px;
+    left: 55px;
+    top: 70px;
+    background: #8B6A3A;
+    border: 2px solid #5A3A1A;
+    border-radius: 4px;
+    animation: moose-tail-wag 0.6s ease-in-out infinite;
+    transform-origin: top center;
+}
+
+/* Ground shadow */
+.moose-shadow {
+    position: absolute;
+    width: 160px;
+    height: 12px;
+    left: 60px;
+    top: 215px;
+    background: rgba(0, 0, 0, 0.3);
+    border-radius: 50%;
+    animation: moose-shadow-pulse 0.8s ease-in-out infinite;
+}
+
+/* Dust particles */
+.moose-dust {
+    position: absolute;
+    width: 6px;
+    height: 6px;
+    background: rgba(139, 106, 58, 0.5);
+    border-radius: 50%;
+}
+.moose-dust-1 {
+    left: 140px;
+    top: 200px;
+    animation: moose-dust-1 0.8s ease-out infinite;
+}
+.moose-dust-2 {
+    left: 95px;
+    top: 205px;
+    animation: moose-dust-2 0.8s ease-out infinite;
+    animation-delay: 0.3s;
+}
+.moose-dust-3 {
+    left: 160px;
+    top: 208px;
+    animation: moose-dust-3 0.8s ease-out infinite;
+    animation-delay: 0.5s;
+}
+
+/* === Moose Animations === */
+@keyframes moose-breathe {
+    0%, 100% { transform: scaleY(1); }
+    50% { transform: scaleY(1.03); }
+}
+
+@keyframes moose-leg-walk {
+    0%, 100% { transform: rotate(-6deg); }
+    50% { transform: rotate(6deg); }
+}
+
+@keyframes moose-head-bob {
+    0%, 100% { transform: translateY(0) rotate(0deg); }
+    50% { transform: translateY(2px) rotate(1deg); }
+}
+
+@keyframes moose-ear-twitch {
+    0%, 80%, 100% { transform: rotate(-20deg); }
+    85% { transform: rotate(-10deg); }
+    90% { transform: rotate(-25deg); }
+}
+
+@keyframes moose-eye-blink {
+    0%, 90%, 100% { transform: scaleY(1); }
+    95% { transform: scaleY(0.1); }
+}
+
+@keyframes moose-eye-shine {
+    0%, 90%, 100% { opacity: 1; }
+    95% { opacity: 0.3; }
+}
+
+@keyframes moose-blush {
+    0%, 100% { opacity: 0.4; }
+    50% { opacity: 0.7; }
+}
+
+@keyframes moose-nostril-flare {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.3); }
+}
+
+@keyframes moose-tail-wag {
+    0%, 100% { transform: rotate(-3deg); }
+    50% { transform: rotate(8deg); }
+}
+
+@keyframes moose-dewlap-sway {
+    0%, 100% { transform: rotate(0deg); }
+    50% { transform: rotate(2deg); }
+}
+
+@keyframes moose-bell-swing {
+    0%, 100% { transform: rotate(-2deg); }
+    50% { transform: rotate(2deg); }
+}
+
+@keyframes moose-shadow-pulse {
+    0%, 100% { transform: scaleX(1); opacity: 0.3; }
+    50% { transform: scaleX(0.92); opacity: 0.2; }
+}
+
+@keyframes moose-dust-1 {
+    0% { transform: translate(0, 0) scale(1); opacity: 0.5; }
+    100% { transform: translate(-20px, -10px) scale(0.1); opacity: 0; }
+}
+
+@keyframes moose-dust-2 {
+    0% { transform: translate(0, 0) scale(1); opacity: 0.4; }
+    100% { transform: translate(15px, -15px) scale(0.1); opacity: 0; }
+}
+
+@keyframes moose-dust-3 {
+    0% { transform: translate(0, 0) scale(0.8); opacity: 0.3; }
+    100% { transform: translate(-6px, -18px) scale(0.05); opacity: 0; }
+}
+
+/* Loading text & progress bar */
+.loading-text {
+    font-family: 'Press Start 2P', monospace;
+    font-size: 14px;
+    color: var(--mc-gold);
+    text-shadow: 2px 2px 0 #000, -2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000;
+    margin-bottom: 20px;
+    animation: text-pulse 1s ease-in-out infinite;
+}
+
+@keyframes text-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.6; }
+}
+
+.loading-bar-container {
+    width: 300px;
+    height: 24px;
+    background: #333;
+    border: 3px solid #000;
+    position: relative;
+    overflow: hidden;
+}
+
+.loading-bar {
+    height: 100%;
+    background: linear-gradient(90deg, var(--mc-emerald), #20FF7A);
+    width: 0%;
+    animation: loading-fill 3s ease-in-out forwards;
+    box-shadow: inset 0 -2px 0 rgba(0,0,0,0.3);
+}
+
+@keyframes loading-fill {
+    0% { width: 0%; }
+    20% { width: 15%; }
+    40% { width: 35%; }
+    60% { width: 60%; }
+    80% { width: 85%; }
+    100% { width: 100%; }
+}
+
+
+</style>
+
+<!-- Loading Screen — Minecraft Moose CSS Art -->
+<div id="loading-screen">
+    <div class="moose-container">
+        <!-- Body -->
+        <div class="moose-body"></div>
+        <!-- Shoulder humps -->
+        <div class="moose-hump moose-hump-left"></div>
+        <div class="moose-hump moose-hump-right"></div>
+        <!-- Neck -->
+        <div class="moose-neck"></div>
+        <!-- Dewlap -->
+        <div class="moose-dewlap"></div>
+        <!-- Head -->
+        <div class="moose-head">
+            <div class="moose-eye"></div>
+            <div class="moose-eye-shine"></div>
+            <div class="moose-ear"></div>
+            <div class="moose-blush"></div>
+            <div class="moose-teeth"></div>
+            <div class="moose-nostril-left"></div>
+            <div class="moose-nostril-right"></div>
+        </div>
+        <!-- Antlers -->
+        <div class="moose-antler moose-antler-left">
+            <div class="moose-antler-branch"></div>
+            <div class="moose-antler-branch"></div>
+        </div>
+        <div class="moose-antler moose-antler-right">
+            <div class="moose-antler-branch"></div>
+            <div class="moose-antler-branch"></div>
+        </div>
+        <!-- Snout -->
+        <div class="moose-snout"></div>
+        <!-- Bell -->
+        <div class="moose-bell"></div>
+        <!-- Legs -->
+        <div class="moose-leg moose-leg-front-left"></div>
+        <div class="moose-leg moose-leg-front-right"></div>
+        <div class="moose-leg moose-leg-back-left"></div>
+        <div class="moose-leg moose-leg-back-right"></div>
+        <!-- Tail -->
+        <div class="moose-tail"></div>
+        <!-- Shadow -->
+        <div class="moose-shadow"></div>
+        <!-- Dust -->
+        <div class="moose-dust moose-dust-1"></div>
+        <div class="moose-dust moose-dust-2"></div>
+        <div class="moose-dust moose-dust-3"></div>
+    </div>
+    <div class="loading-text">LOADING</div>
+    <div class="loading-bar-container">
+        <div class="loading-bar"></div>
+    </div>
+</div>

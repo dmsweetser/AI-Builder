@@ -111,6 +111,25 @@ class EngineConfig:
         return int(val)
 
     @staticmethod
+    def get_max_context_tokens() -> int:
+        """Get the max context token budget for the current conversation.
+
+        Returns 0 (unlimited) if not set — the default.
+        Users can set this in settings or via AIB_MAX_CONTEXT_TOKENS env var.
+        """
+        val = _settings_get("max_context_tokens")
+        if val is None:
+            # Check environment variable as fallback
+            env_val = os.environ.get("AIB_MAX_CONTEXT_TOKENS")
+            if env_val:
+                try:
+                    return int(env_val)
+                except ValueError:
+                    pass
+            return 0  # unlimited by default
+        return int(val)
+
+    @staticmethod
     def get_live_instruction(job_id: str, base_dir: Optional[str] = None) -> Optional[str]:
         """Read a pending live instruction from the JobStateRepository.
 

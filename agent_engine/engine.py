@@ -16,6 +16,7 @@ from agent_engine._paths import get_exe_dir
 from agent_engine.security import SecurityError, ToolError, EngineError
 from agent_engine.tools import get_registry
 from agent_engine.tools.base import ToolResult
+from agent_engine import context_manager as ctx_mgr
 
 
 import random as _random
@@ -1470,6 +1471,25 @@ class AgentEngine:
                 # Audit conversation history: ensure system message first,
                 # then strict user/assistant alternation. Auto-fix any issues.
                 self._audit_conversation_history()
+
+                # Context trimming: if max_context_tokens is set and we're
+                # approaching the limit, trim low-value messages (tool
+                # results, directory listings) while keeping the last N
+                # messages verbatim.
+                _max_ctx_tokens = EngineConfig.get_max_context_tokens()
+                if _max_ctx_tokens > 0:
+                    _ctx_usage = ctx_mgr.estimate_context_usage(
+                        self.messages, _max_ctx_tokens
+                    )
+                    if _ctx_usage["is_over_half"]:
+                        self.logger.info(
+                            f"Context usage at {_ctx_usage['usage_percent']}% "
+                            f"({_ctx_usage['total_tokens']}/{_max_ctx_tokens} tokens). "
+                            f"Trimming low-value messages."
+                        )
+                        self.messages = ctx_mgr.trim_messages_to_context(
+                            self.messages, _max_ctx_tokens, keep_last=6
+                        )
                 try:
                     msg_summary = f"{sum(1 for m in self.messages if m['role']=='system')}S/{sum(1 for m in self.messages if m['role']=='user')}U/{sum(1 for m in self.messages if m['role']=='assistant')}A"
                     self.logger.info(f"Calling LLM with {len(self.messages)} messages ({msg_summary})")
