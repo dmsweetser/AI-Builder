@@ -13,6 +13,7 @@
 #   ./scripts/llama_server_macOs.sh devstral     # start Devstral-Small-2-24B
 #   ./scripts/llama_server_macOs.sh gemma4       # start Gemma-4-26B-A4B-it
 #   ./scripts/llama_server_macOs.sh gemma4_small # start Gemma-4-E4B-it
+#   ./scripts/llama_server_macOs.sh gemma4_e2b   # start Gemma-4-E2B-it
 #   ./scripts/llama_server_macOs.sh qwen36       # start Qwen3.6-35B-A3B
 #   ./scripts/llama_server_macOs.sh all          # download all models (don't start)
 #
@@ -44,7 +45,7 @@ UNIFIED_PORT="${LLAMA_SERVER_PORT:-8080}"
 # ---------------------------------------------------------------------------
 # Model keys
 # ---------------------------------------------------------------------------
-MODEL_KEYS="ministral devstral gemma4 gemma4_small qwen36"
+MODEL_KEYS="ministral devstral gemma4 gemma4_small gemma4_e2b qwen36"
 
 # ---------------------------------------------------------------------------
 # Model attribute lookup functions
@@ -58,6 +59,7 @@ model_name() {
     devstral)  echo "Devstral-Small-2-24B" ;;
     gemma4)    echo "Gemma-4-26B-A4B" ;;
     gemma4_small) echo "Gemma-4-E4B-it" ;;
+    gemma4_e2b)   echo "Gemma-4-E2B-it" ;;
     qwen36)    echo "Qwen3.6-35B-A3B" ;;
   esac
 }
@@ -68,6 +70,7 @@ model_file() {
     devstral)  echo "Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf" ;;
     gemma4)    echo "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf" ;;
     gemma4_small) echo "gemma-4-E4B-it-Q4_K_M.gguf" ;;
+    gemma4_e2b)   echo "gemma-4-E2B-it-Q4_K_M.gguf" ;;
     qwen36)    echo "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf" ;;
   esac
 }
@@ -78,6 +81,7 @@ model_mmproj_file() {
     devstral)  echo "mmproj-F32.gguf" ;;
     gemma4)    echo "mmproj-F32.gguf" ;;
     gemma4_small) echo "mmproj-F16.gguf" ;;
+    gemma4_e2b)   echo "mmproj-F16.gguf" ;;
     qwen36)    echo "mmproj-F32.gguf" ;;
   esac
 }
@@ -88,6 +92,7 @@ model_url() {
     devstral)  echo "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf?download=true" ;;
     gemma4)    echo "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf?download=true" ;;
     gemma4_small) echo "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf?download=true" ;;
+    gemma4_e2b)   echo "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf?download=true" ;;
     qwen36)    echo "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf?download=true" ;;
   esac
 }
@@ -98,6 +103,7 @@ model_mmproj_url() {
     devstral)  echo "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/mmproj-F32.gguf?download=true" ;;
     gemma4)    echo "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/mmproj-F32.gguf?download=true" ;;
     gemma4_small) echo "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/mmproj-F16.gguf?download=true" ;;
+    gemma4_e2b)   echo "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/mmproj-F16.gguf?download=true" ;;
     qwen36)    echo "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/mmproj-F32.gguf?download=true" ;;
   esac
 }
@@ -126,6 +132,7 @@ model_context() {
     devstral)  echo "262144" ;;
     gemma4)    echo "262144" ;;
     gemma4_small) echo "131072" ;;
+    gemma4_e2b)   echo "131072" ;;
     qwen36)    echo "262144" ;;
   esac
 }
@@ -137,6 +144,7 @@ model_npredict() {
     devstral)  echo "-1" ;;
     gemma4)    echo "-1" ;;
     gemma4_small) echo "-1" ;;
+    gemma4_e2b)   echo "-1" ;;
     qwen36)    echo "-1" ;;
   esac
 }
@@ -152,6 +160,7 @@ model_cache_type_k() {
     devstral)  echo "q8_0" ;;
     gemma4)    echo "q8_0" ;;
     gemma4_small) echo "q4_0" ;;
+    gemma4_e2b)   echo "q4_0" ;;
     qwen36)    echo "q8_0" ;;
   esac
 }
@@ -162,6 +171,7 @@ model_cache_type_v() {
     devstral)  echo "q8_0" ;;
     gemma4)    echo "q8_0" ;;
     gemma4_small) echo "q4_0" ;;
+    gemma4_e2b)   echo "q4_0" ;;
     qwen36)    echo "q8_0" ;;
   esac
 }
@@ -172,6 +182,7 @@ model_batch_size() {
     devstral)  echo "1024" ;;
     gemma4)    echo "1024" ;;
     gemma4_small) echo "256" ;;
+    gemma4_e2b)   echo "256" ;;
     qwen36)    echo "512" ;;
   esac
 }
@@ -182,6 +193,7 @@ model_ubatch_size() {
     devstral)  echo "1024" ;;
     gemma4)    echo "1024" ;;
     gemma4_small) echo "256" ;;
+    gemma4_e2b)   echo "256" ;;
     qwen36)    echo "512" ;;
   esac
 }
@@ -192,6 +204,7 @@ model_temp() {
     devstral)  echo "0.7" ;;
     gemma4)    echo "0.7" ;;
     gemma4_small) echo "0.7" ;;
+    gemma4_e2b)   echo "1.0" ;;
     qwen36)    echo "0.7" ;;
   esac
 }
@@ -202,6 +215,7 @@ model_top_p() {
     devstral)  echo "0.85" ;;
     gemma4)    echo "0.9" ;;
     gemma4_small) echo "0.8" ;;
+    gemma4_e2b)   echo "0.95" ;;
     qwen36)    echo "0.9" ;;
   esac
 }
@@ -212,6 +226,7 @@ model_top_k() {
     devstral)  echo "40" ;;
     gemma4)    echo "50" ;;
     gemma4_small) echo "25" ;;
+    gemma4_e2b)   echo "64" ;;
     qwen36)    echo "50" ;;
   esac
 }
@@ -267,6 +282,7 @@ check_memory() {
     gemma4)    min_gb=24 ;;
     gemma4_small) min_gb=24 ;;
     qwen36)    min_gb=32 ;;
+    gemma4_e2b)   min_gb=24 ;;
     *)         min_gb=16 ;;
   esac
   if [[ "$ram_gb" -gt 0 ]] && [[ "$ram_gb" -lt "$min_gb" ]]; then
@@ -484,7 +500,7 @@ start_server() {
           --n-gpu-layers 999
       fi
       ;;
-    ministral|devstral|gemma4_small)
+    ministral|devstral|gemma4_small|gemma4_e2b)\
       # No MTP support — single command path
       exec llama-server \
         -m "$model_dir/$model_file" \
@@ -524,11 +540,12 @@ show_menu() {
   echo "  2) Devstral-Small-2-24B  (port 8082, 384K ctx)" >&2
   echo "  3) Gemma-4-26B-A4B-it    (port 8083, 256K ctx, MTP)" >&2
   echo "  4) Gemma-4-E4B-it       (port 8084, 128K ctx)" >&2
-  echo "  5) Qwen3.6-35B-A3B      (port 8085, 256K ctx, MTP)" >&2
-  echo "  6) Download ALL models" >&2
+  echo "  5) Gemma-4-E2B-it       (port 8085, 128K ctx)" >&2
+  echo "  6) Qwen3.6-35B-A3B      (port 8086, 256K ctx, MTP)" >&2
+  echo "  7) Download ALL models" >&2
   echo "  0) Exit" >&2
   echo "" >&2
-  echo "  Or run: $0 <ministral|devstral|gemma4|gemma4_small|qwen36|all>" >&2
+  echo "  Or run: $0 <ministral|devstral|gemma4|gemma4_small|gemma4_e2b|qwen36|all>" >&2
   echo "" >&2
 
   local choice
@@ -539,8 +556,9 @@ show_menu() {
       2) echo "devstral"; return 0 ;;
       3) echo "gemma4"; return 0 ;;
       4) echo "gemma4_small"; return 0 ;;
-      5) echo "qwen36"; return 0 ;;
-      6) echo "all"; return 0 ;;
+      5) echo "gemma4_e2b"; return 0 ;;
+      6) echo "qwen36"; return 0 ;;
+      7) echo "all"; return 0 ;;
       0) echo "exit"; return 0 ;;
       *) warn "Invalid choice." ;;
     esac
