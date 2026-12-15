@@ -658,7 +658,7 @@ start_server() {
         fi
       fi
       ;;
-    gemma4_small|nemotron)
+    gemma4_small)
       # No MTP support — single command path per GPU condition
       if [[ "$HAS_CUDA_GPU" == true ]]; then
         exec llama-server \
@@ -683,6 +683,45 @@ start_server() {
         exec llama-server \
           -m "$model_dir/$model_file" \
           ${mmproj_args[@]+"${mmproj_args[@]}"} \
+          --alias "$key" \
+          --jinja \
+          --flash-attn on \
+          -c "$(model_context "$key")" \
+          -n "$(model_npredict "$key")" \
+          --cache-type-k "$(model_cache_type_k "$key")" \
+          --cache-type-v "$(model_cache_type_v "$key")" \
+          --batch-size "$(model_batch_size "$key")" \
+          --ubatch-size "$(model_ubatch_size "$key")" \
+          --temp "$(model_temp "$key")" \
+          --top-p "$(model_top_p "$key")" \
+          --top-k "$(model_top_k "$key")" \
+          --host 0.0.0.0 \
+          --port "$(model_port "$key")"
+      fi
+      ;;
+    nemotron)
+      # No MTP support — single command path per GPU condition
+      if [[ "$HAS_CUDA_GPU" == true ]]; then
+        exec llama-server \
+          -m "$model_dir/$model_file" \
+          --alias "$key" \
+          --jinja \
+          --flash-attn on \
+          -c "$(model_context "$key")" \
+          -n "$(model_npredict "$key")" \
+          --cache-type-k "$(model_cache_type_k "$key")" \
+          --cache-type-v "$(model_cache_type_v "$key")" \
+          --batch-size "$(model_batch_size "$key")" \
+          --ubatch-size "$(model_ubatch_size "$key")" \
+          --temp "$(model_temp "$key")" \
+          --top-p "$(model_top_p "$key")" \
+          --top-k "$(model_top_k "$key")" \
+          --host 0.0.0.0 \
+          --port "$(model_port "$key")" \
+          --n-gpu-layers 999
+      else
+        exec llama-server \
+          -m "$model_dir/$model_file" \
           --alias "$key" \
           --jinja \
           --flash-attn on \
