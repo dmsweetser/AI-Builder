@@ -10,10 +10,11 @@
 #
 # Usage:
 #   ./scripts/llama_server_linux.sh              # interactive menu
+#   ./scripts/llama_server_linux.sh ministral    # start Ministral-3-14B
+#   ./scripts/llama_server_linux.sh devstral     # start Devstral-Small-2-24B
 #   ./scripts/llama_server_linux.sh gemma4       # start Gemma-4-26B-A4B-it
 #   ./scripts/llama_server_linux.sh gemma4_small # start Gemma-4-E4B-it
 #   ./scripts/llama_server_linux.sh qwen36       # start Qwen3.6-35B-A3B
-#   ./scripts/llama_server_linux.sh nemotron     # start Nemotron-3-Nano-30B-A3B
 #   ./scripts/llama_server_linux.sh all          # download all models (don't start)
 # ============================================================================
 set -euo pipefail
@@ -38,7 +39,7 @@ UNIFIED_PORT="${LLAMA_SERVER_PORT:-8080}"
 # ---------------------------------------------------------------------------
 # Model keys
 # ---------------------------------------------------------------------------
-declare -a MODEL_KEYS=(gemma4 gemma4_small qwen36 nemotron)
+declare -a MODEL_KEYS=(ministral devstral gemma4 gemma4_small qwen36)
 
 # ---------------------------------------------------------------------------
 # Model attribute lookup functions
@@ -48,55 +49,60 @@ declare -a MODEL_KEYS=(gemma4 gemma4_small qwen36 nemotron)
 # ---------------------------------------------------------------------------
 model_name() {
   case "$1" in
-    gemma4)       echo "Gemma-4-26B-A4B" ;;
+    ministral) echo "Ministral-3-14B" ;;
+    devstral)  echo "Devstral-Small-2-24B" ;;
+    gemma4)    echo "Gemma-4-26B-A4B" ;;
     gemma4_small) echo "Gemma-4-E4B-it" ;;
-    qwen36)       echo "Qwen3.6-35B-A3B" ;;
-    nemotron)     echo "Nemotron-3-Nano-30B-A3B" ;;
+    qwen36)    echo "Qwen3.6-35B-A3B" ;;
   esac
 }
 
 model_file() {
   case "$1" in
-    gemma4)       echo "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf" ;;
+    ministral) echo "Ministral-3-14B-Instruct-2512-Q4_K_M.gguf" ;;
+    devstral)  echo "Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf" ;;
+    gemma4)    echo "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf" ;;
     gemma4_small) echo "gemma-4-E4B-it-Q4_K_M.gguf" ;;
-    qwen36)       echo "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf" ;;
-    nemotron)     echo "Nemotron-3-Nano-30B-A3B-IQ4_XS.gguf" ;;
+    qwen36)    echo "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf" ;;
   esac
 }
 
 model_mmproj_file() {
   case "$1" in
-    gemma4)       echo "mmproj-F32.gguf" ;;
+    ministral) echo "mmproj-F16.gguf" ;;
+    devstral)  echo "mmproj-F32.gguf" ;;
+    gemma4)    echo "mmproj-F32.gguf" ;;
     gemma4_small) echo "mmproj-F16.gguf" ;;
-    qwen36)       echo "mmproj-F32.gguf" ;;
-    nemotron)     echo "" ;;
+    qwen36)    echo "mmproj-F32.gguf" ;;
   esac
 }
 
 model_url() {
   case "$1" in
-    gemma4)       echo "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf?download=true" ;;
+    ministral) echo "https://huggingface.co/unsloth/Ministral-3-14B-Instruct-2512-GGUF/resolve/main/Ministral-3-14B-Instruct-2512-Q4_K_M.gguf?download=true" ;;
+    devstral)  echo "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf?download=true" ;;
+    gemma4)    echo "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf?download=true" ;;
     gemma4_small) echo "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf?download=true" ;;
-    qwen36)       echo "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf?download=true" ;;
-    nemotron)     echo "https://huggingface.co/unsloth/Nemotron-3-Nano-30B-A3B-GGUF/resolve/main/Nemotron-3-Nano-30B-A3B-IQ4_XS.gguf?download=true" ;;
+    qwen36)    echo "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf?download=true" ;;
   esac
 }
 
 model_mmproj_url() {
   case "$1" in
-    gemma4)       echo "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/mmproj-F32.gguf?download=true" ;;
+    ministral) echo "https://huggingface.co/unsloth/Ministral-3-14B-Instruct-2512-GGUF/resolve/main/mmproj-F16.gguf?download=true" ;;
+    devstral)  echo "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/mmproj-F32.gguf?download=true" ;;
+    gemma4)    echo "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/mmproj-F32.gguf?download=true" ;;
     gemma4_small) echo "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/mmproj-F16.gguf?download=true" ;;
-    qwen36)       echo "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/mmproj-F32.gguf?download=true" ;;
-    nemotron)     echo "" ;;
+    qwen36)    echo "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/mmproj-F32.gguf?download=true" ;;
   esac
 }
 
 # MTP draft (only for models that ship one; empty for others).
 model_mtp_file() {
   case "$1" in
-    gemma4)       echo "mtp-gemma-4-26B-A4B-it.gguf" ;;
-    qwen36)       echo "Qwen3.6-35B-A3B-MTP-draft.gguf" ;;
-    *)            echo "" ;;
+    gemma4)    echo "mtp-gemma-4-26B-A4B-it.gguf" ;;
+    qwen36)    echo "Qwen3.6-35B-A3B-MTP-draft.gguf" ;;
+    *)         echo "" ;;
   esac
 }
 
@@ -111,20 +117,22 @@ model_mtp_url() {
 # Context window
 model_context() {
   case "$1" in
-    gemma4)       echo "262144" ;;
+    ministral) echo "262144" ;;
+    devstral)  echo "262144" ;;
+    gemma4)    echo "262144" ;;
     gemma4_small) echo "131072" ;;
-    qwen36)       echo "262144" ;;
-    nemotron)     echo "262144" ;;
+    qwen36)    echo "262144" ;;
   esac
 }
 
 # n_predict: -1 = unlimited (bounded by context size).
 model_npredict() {
   case "$1" in
-    gemma4)       echo "-1" ;;
+    ministral) echo "-1" ;;
+    devstral)  echo "-1" ;;
+    gemma4)    echo "-1" ;;
     gemma4_small) echo "-1" ;;
-    qwen36)       echo "-1" ;;
-    nemotron)     echo "-1" ;;
+    qwen36)    echo "-1" ;;
   esac
 }
 
@@ -135,64 +143,71 @@ model_port() {
 # Per-model hyperparameters
 model_cache_type_k() {
   case "$1" in
-    gemma4)       echo "q8_0" ;;
+    ministral) echo "q8_0" ;;
+    devstral)  echo "q8_0" ;;
+    gemma4)    echo "q8_0" ;;
     gemma4_small) echo "q4_0" ;;
-    qwen36)       echo "q8_0" ;;
-    nemotron)     echo "q8_0" ;;
+    qwen36)    echo "q8_0" ;;
   esac
 }
 
 model_cache_type_v() {
   case "$1" in
-    gemma4)       echo "q8_0" ;;
+    ministral) echo "q8_0" ;;
+    devstral)  echo "q8_0" ;;
+    gemma4)    echo "q8_0" ;;
     gemma4_small) echo "q4_0" ;;
-    qwen36)       echo "q8_0" ;;
-    nemotron)     echo "q8_0" ;;
+    qwen36)    echo "q8_0" ;;
   esac
 }
 
 model_batch_size() {
   case "$1" in
-    gemma4)       echo "1024" ;;
+    ministral) echo "512" ;;
+    devstral)  echo "1024" ;;
+    gemma4)    echo "1024" ;;
     gemma4_small) echo "256" ;;
-    qwen36)       echo "512" ;;
-    nemotron)     echo "512" ;;
+    qwen36)    echo "512" ;;
   esac
 }
 
 model_ubatch_size() {
   case "$1" in
-    gemma4)       echo "1024" ;;
+    ministral) echo "512" ;;
+    devstral)  echo "1024" ;;
+    gemma4)    echo "1024" ;;
     gemma4_small) echo "256" ;;
-    qwen36)       echo "512" ;;
-    nemotron)     echo "512" ;;
+    qwen36)    echo "512" ;;
   esac
 }
 
 model_temp() {
   case "$1" in
-    gemma4)       echo "0.7" ;;
+    ministral) echo "0.7" ;;
+    devstral)  echo "0.7" ;;
+    gemma4)    echo "0.7" ;;
     gemma4_small) echo "0.7" ;;
-    qwen36)       echo "0.7" ;;
-    nemotron)     echo "0.7" ;;
+    qwen36)    echo "0.7" ;;
   esac
 }
 
 model_top_p() {
   case "$1" in
-    gemma4)       echo "0.9" ;;
+    ministral) echo "0.8" ;;
+    devstral)  echo "0.85" ;;
+    gemma4)    echo "0.9" ;;
     gemma4_small) echo "0.8" ;;
-    qwen36)       echo "0.9" ;;
-    nemotron)     echo "0.9" ;;
+    qwen36)    echo "0.9" ;;
   esac
 }
 
 model_top_k() {
   case "$1" in
-    gemma4)       echo "50" ;;
+    ministral) echo "30" ;;
+    devstral)  echo "40" ;;
+    gemma4)    echo "50" ;;
     gemma4_small) echo "25" ;;
-    qwen36)       echo "50" ;;
-    nemotron)     echo "50" ;;
+    qwen36)    echo "50" ;;
   esac
 }
 
@@ -658,7 +673,7 @@ start_server() {
         fi
       fi
       ;;
-    gemma4_small)
+    ministral|devstral|gemma4_small)
       # No MTP support — single command path per GPU condition
       if [[ "$HAS_CUDA_GPU" == true ]]; then
         exec llama-server \
@@ -683,45 +698,6 @@ start_server() {
         exec llama-server \
           -m "$model_dir/$model_file" \
           ${mmproj_args[@]+"${mmproj_args[@]}"} \
-          --alias "$key" \
-          --jinja \
-          --flash-attn on \
-          -c "$(model_context "$key")" \
-          -n "$(model_npredict "$key")" \
-          --cache-type-k "$(model_cache_type_k "$key")" \
-          --cache-type-v "$(model_cache_type_v "$key")" \
-          --batch-size "$(model_batch_size "$key")" \
-          --ubatch-size "$(model_ubatch_size "$key")" \
-          --temp "$(model_temp "$key")" \
-          --top-p "$(model_top_p "$key")" \
-          --top-k "$(model_top_k "$key")" \
-          --host 0.0.0.0 \
-          --port "$(model_port "$key")"
-      fi
-      ;;
-    nemotron)
-      # No MTP support — single command path per GPU condition
-      if [[ "$HAS_CUDA_GPU" == true ]]; then
-        exec llama-server \
-          -m "$model_dir/$model_file" \
-          --alias "$key" \
-          --jinja \
-          --flash-attn on \
-          -c "$(model_context "$key")" \
-          -n "$(model_npredict "$key")" \
-          --cache-type-k "$(model_cache_type_k "$key")" \
-          --cache-type-v "$(model_cache_type_v "$key")" \
-          --batch-size "$(model_batch_size "$key")" \
-          --ubatch-size "$(model_ubatch_size "$key")" \
-          --temp "$(model_temp "$key")" \
-          --top-p "$(model_top_p "$key")" \
-          --top-k "$(model_top_k "$key")" \
-          --host 0.0.0.0 \
-          --port "$(model_port "$key")" \
-          --n-gpu-layers 999
-      else
-        exec llama-server \
-          -m "$model_dir/$model_file" \
           --alias "$key" \
           --jinja \
           --flash-attn on \
@@ -753,25 +729,27 @@ show_menu() {
   echo "  AI-Builder — llama.cpp Server (Linux)" >&2
   echo "============================================" >&2
   echo "" >&2
-  echo "  1) Gemma-4-26B-A4B-it    (port 8083, 256K ctx, MTP)" >&2
-  echo "  2) Gemma-4-E4B-it       (port 8084, 128K ctx)" >&2
-  echo "  3) Qwen3.6-35B-A3B      (port 8085, 256K ctx, MTP)" >&2
-  echo "  4) Nemotron-3-Nano-30B-A3B (port 8086, 256K ctx)" >&2
-  echo "  9) Download ALL models" >&2
+  echo "  1) Ministral-3-14B       (port 8081, 256K ctx)" >&2
+  echo "  2) Devstral-Small-2-24B  (port 8082, 384K ctx)" >&2
+  echo "  3) Gemma-4-26B-A4B-it    (port 8083, 256K ctx, MTP)" >&2
+  echo "  4) Gemma-4-E4B-it       (port 8084, 128K ctx)" >&2
+  echo "  5) Qwen3.6-35B-A3B      (port 8085, 256K ctx, MTP)" >&2
+  echo "  6) Download ALL models" >&2
   echo "  0) Exit" >&2
   echo "" >&2
-  echo "  Or run: $0 <gemma4|gemma4_small|qwen36|nemotron|all>" >&2
+  echo "  Or run: $0 <ministral|devstral|gemma4|gemma4_small|qwen36|all>" >&2
   echo "" >&2
 
   local choice
   while true; do
-    read -rp "Select model [1-9, 0=exit]: " choice
+    read -rp "Select model [1-6, 0=exit]: " choice
     case "$choice" in
-      1) echo "gemma4"; return 0 ;;
-      2) echo "gemma4_small"; return 0 ;;
-      3) echo "qwen36"; return 0 ;;
-      4) echo "nemotron"; return 0 ;;
-      9) echo "all"; return 0 ;;
+      1) echo "ministral"; return 0 ;;
+      2) echo "devstral"; return 0 ;;
+      3) echo "gemma4"; return 0 ;;
+      4) echo "gemma4_small"; return 0 ;;
+      5) echo "qwen36"; return 0 ;;
+      6) echo "all"; return 0 ;;
       0) echo "exit"; return 0 ;;
       *) warn "Invalid choice." ;;
     esac
@@ -791,7 +769,7 @@ main() {
   fi
 
   case "$selected" in
-    gemma4|gemma4_small|qwen36|nemotron)
+    ministral|devstral|gemma4|gemma4_small|qwen36)
       install_prereqs
       install_llamacpp
       download_model "$selected" || die "Model download failed — aborting."

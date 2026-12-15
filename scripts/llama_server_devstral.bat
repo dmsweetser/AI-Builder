@@ -1,10 +1,8 @@
 @echo off
 REM ===========================================================================
-REM AI-Builder -- llama.cpp Server (Windows) -- Nemotron-3-Nano-30B-A3B
+REM AI-Builder -- llama.cpp Server (Windows) -- Devstral-Small-2-24B
 REM No model variables, no functions. Everything literal. TLS ignored (-k).
 REM ===========================================================================
-
-setlocal enabledelayedexpansion
 
 cd /d "%~dp0" || ( echo [error] Could not cd. & exit /b 1 )
 
@@ -22,7 +20,7 @@ where curl >nul 2>&1 || ( echo [warn] curl not found & exit /b 1 )
 where tar >nul 2>&1 || ( echo [warn] tar not found. Need 7-Zip or PowerShell. )
 
 set "LLAMA_DIR=%~dp0llama.cpp-bin"
-set "MODEL_DIR=%~dp0models\Nemotron-3-Nano-30B-A3B-IQ4_XS"
+set "MODEL_DIR=%~dp0models\Devstral-Small-2-24B-Instruct-2512-Q4_K_M"
 
 if exist "%LLAMA_DIR%\llama-server.exe" goto :download_model
 
@@ -63,15 +61,21 @@ echo [llama_server] llama-server installed.
 
 :download_model
 if not exist "%MODEL_DIR%" mkdir "%MODEL_DIR%"
-if not exist "%MODEL_DIR%\Nemotron-3-Nano-30B-A3B-IQ4_XS.gguf" (
-  echo [llama_server] Downloading Nemotron-3-Nano-30B-A3B model...
-  curl -fSL -k -C - -o "%MODEL_DIR%\Nemotron-3-Nano-30B-A3B-IQ4_XS.gguf" "https://huggingface.co/unsloth/Nemotron-3-Nano-30B-A3B-GGUF/resolve/main/Nemotron-3-Nano-30B-A3B-IQ4_XS.gguf?download=true" || ( echo [error] Model download failed. & exit /b 1 )
+if not exist "%MODEL_DIR%\Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf" (
+  echo [llama_server] Downloading Devstral-Small-2-24B model...
+  curl -fSL -k -C - -o "%MODEL_DIR%\Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf" "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf?download=true" || ( echo [error] Model download failed. & exit /b 1 )
 ) else ( echo [llama_server] Model already present. )
+if not exist "%MODEL_DIR%\mmproj-F32.gguf" (
+  echo [llama_server] Downloading Devstral mmproj...
+  curl -fSL -k -C - -o "%MODEL_DIR%\mmproj-F32.gguf" "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/mmproj-F32.gguf?download=true" || ( echo [warn] mmproj failed -- text-only. )
+) else ( echo [llama_server] mmproj already present. )
 
 set "PATH=%LLAMA_DIR%;%PATH%"
+set "MM="
+if exist "%MODEL_DIR%\mmproj-F32.gguf" set "MM=--mmproj "%MODEL_DIR%\mmproj-F32.gguf""
 set "GPU="
 if "%HAS_CUDA%"=="1" set "GPU=--n-gpu-layers 999"
 
-echo [llama_server] Starting llama-server (Nemotron-3-Nano-30B-A3B)...
-llama-server -m "%MODEL_DIR%\Nemotron-3-Nano-30B-A3B-IQ4_XS.gguf" --alias nemotron --jinja --flash-attn on -c 262144 -n -1 --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 512 --ubatch-size 512 --temp 0.7 --top-p 0.9 --top-k 50 --host 0.0.0.0 --port 8080 !GPU!
+echo [llama_server] Starting llama-server (Devstral-Small-2-24B)...
+llama-server -m "%MODEL_DIR%\Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf" !MM! --alias devstral --jinja --flash-attn on -c 262144 -n -1 --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 1024 --ubatch-size 1024 --temp 0.7 --top-p 0.85 --top-k 40 --host 0.0.0.0 --port 8080 !GPU!
 exit /b
