@@ -1,0 +1,506 @@
+"""kb_tool — Knowledge Base tool for the agent.
+
+Provides three tools:
+  kb_query  — read the mental map and search entries
+  kb_write  — create new entries
+  kb_update — modify existing entries
+
+The KB is stored as Markdown files under:
+  <project_root>/kb/<domain>/<YYYY-MM-DD>-<slug>.md
+
+Each entry has YAML frontmatter:
+  ---
+  title: "..."
+  type: strategy|observation|fact|lesson|raw|map
+  domain: "..."
+  tags: [tag1, tag2]
+  created: "2026-12-15"
+  updated: "2026-12-15"
+  ---
+
+  <body>
+
+The agent auto-initializes a domain on first interaction.
+"""
+
+import os
+import re
+import json
+import logging
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from agent_engine.tools.base import BaseTool, ToolResult
+
+
+# --- KB storage helpers ---
+
+def _get_kb_base_path():
+    """Return the KB base directory.
+
+    If a shared_kb_path is configured in settings, use that as the
+    root for all KB data (enabling shared knowledge across projects).
+    Otherwise, KB data is stored per-project under <project_root>/kb/.
+    """
+    from agent_engine.config import get_global_settings
+    settings = get_global_settings()
+    shared_path = settings.get('shared_kb_path', '')
+    if shared_path:
+        return shared_path
+    return None
+
+
+def _kb_dir(root_dir: str) -> str:
+    """Return the KB directory path.
+
+    When a shared_kb_path is configured, all domains live under it
+    regardless of project root. Otherwise: <project_root>/kb/.
+    """
+    base = _get_kb_base_path()
+    if base:
+        return os.path.join(base)
+    return os.path.join(root_dir, "kb")
+
+
+def _domain_dir(root_dir: str, domain: str) -> str:
+    """Return the domain directory."""
+    return os.path.join(_kb_dir(root_dir), domain)
+
+
+def _entry_path(root_dir: str, domain: str, slug: str) -> str:
+    """Return the full path for an entry file."""
+    return os.path.join(_domain_dir(root_dir, domain), f"{slug}.md")
+
+
+def _list_entries(root_dir: str, domain: str) -> List[str]:
+    """List all entry file paths for a domain, sorted by name (date-sorted)."""
+    d = _domain_dir(root_dir, domain)
+    if not os.path.isdir(d):
+        return []
+    return sorted(
+        f for f in os.listdir(d)
+        if f.endswith(".md") and not f.startswith("_")
+    )
+
+
+def _parse_frontmatter(text: str) -> tuple:
+    """Parse YAML-like frontmatter from a Markdown string.
+
+    Returns (frontmatter_dict, body_string).
+    """
+    body = text
+    fm = {}
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        if len(parts) >= 3:
+            body = parts[2].strip()
+            for line in parts[1].strip().split("\n"):
+                line = line.strip()
+                if ":" in line:
+                    key, _, val = line.partition(":")
+                    key = key.strip()
+                    val = val.strip()
+                    # Handle inline list: [tag1, tag2]
+                    if val.startswith("[") and val.endswith("]"):
+                        val = [
+                            x.strip().strip('"').strip("'")
+                            for x in val[1:-1].split(",")
+                            if x.strip()
+                        ]
+                    else:
+                        val = val.strip('"').strip("'")
+                    fm[key] = val
+    return fm, body
+
+
+def _build_frontmatter(entry: dict) -> str:
+    """Build frontmatter string from an entry dict."""
+    lines = ["---"]
+    for k in ("title", "type", "domain", "tags", "created", "updated"):
+        v = entry.get(k, "")
+        if isinstance(v, list):
+            lines.append(f"{k}: [{', '.join(str(x) for x in v)}]")
+        else:
+            lines.append(f"{k}: {v}")
+    lines.append("---")
+    return "\n".join(lines)
+
+
+def _generate_slug(domain: str, title: str) -> str:
+    """Generate a date-prefixed slug from a title."""
+    date = datetime.now().strftime("%Y-%m-%d")
+    # Slugify: lowercase, replace spaces with hyphens, remove non-alphanumeric
+    slug = title.lower().strip()
+    slug = re.sub(r"[^a-z0-9\s-]", "", slug)
+    slug = re.sub(r"\s+", "-", slug)
+    slug = slug.strip("-")
+    if not slug:
+        slug = "untitled"
+    return f"{date}-{slug}"
+
+
+# --- Domain auto-detection ---
+
+def _detect_domain(root_dir: str) -> Optional[str]:
+    """Try to infer a domain name from the project structure.
+
+    Checks README, package.json, setup.py, project.json, etc.
+    Falls back to the project directory name.
+    """
+    # Try README.md
+    for candidate in ["README.md", "readme.md", "README"]:
+        p = os.path.join(root_dir, candidate)
+        if os.path.isfile(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    first_lines = "".join(f.readlines()[:10])
+                # Look for project name in first lines
+                m = re.search(r"(?i)(?:project|name|title)\s*[:=]\s*[\"']?([a-zA-Z0-9_-]+)", first_lines)
+                if m:
+                    return m.group(1).lower()
+            except Exception:
+                pass
+
+    # Try package.json
+    p = os.path.join(root_dir, "package.json")
+    if os.path.isfile(p):
+        try:
+            with open(p, "r") as f:
+                data = json.load(f)
+            return data.get("name", "").lower() or None
+        except Exception:
+            pass
+
+    # Try setup.py / pyproject.toml for Python
+    for candidate in ["setup.py", "pyproject.toml"]:
+        p = os.path.join(root_dir, candidate)
+        if os.path.isfile(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    content = f.read()
+                m = re.search(r"(?i)(?:name|project_name)\s*=\s*[\"']([^\"']+)", content)
+                if m:
+                    return m.group(1).lower()
+            except Exception:
+                pass
+
+    # Fallback: use the project directory name
+    return os.path.basename(root_dir).lower() or "unknown"
+
+
+def _ensure_domain(root_dir: str, domain: str) -> str:
+    """Ensure the domain exists (create if needed), return domain name.
+
+    If domain is None or empty, auto-detect and create.
+    Creates the mental map entry if it doesn't exist.
+    """
+    # Auto-detect if needed
+    if not domain or domain.strip() == "":
+        domain = _detect_domain(root_dir) or "unknown"
+
+    d = _domain_dir(root_dir, domain)
+    os.makedirs(d, exist_ok=True)
+
+    # Check if mental map exists; create if not
+    map_path = os.path.join(d, "_map.md")
+    if not os.path.isfile(map_path):
+        now = datetime.now().strftime("%Y-%m-%d")
+        map_entry = {
+            "title": f"{domain.title()} mental map",
+            "type": "map",
+            "domain": domain,
+            "tags": [],
+            "created": now,
+            "updated": now,
+        }
+        content = _build_frontmatter(map_entry)
+        content += f"\n# {domain.title()} Mental Map\n\n## Structure\n\n## Known patterns\n\n## Known gotchas\n\n## Active issues\n"
+        with open(map_path, "w", encoding="utf-8") as f:
+            f.write(content)
+
+    return domain
+
+
+# --- Tool base class ---
+
+class KBToolBase(BaseTool):
+    """Base class for KB tools."""
+
+    def _get_domain(self, params: Dict[str, Any]) -> str:
+        """Get or auto-detect the domain from params or project context."""
+        domain = params.get("domain", "")
+        if not domain or domain.strip() == "":
+            domain = _detect_domain(self.root_dir) or "unknown"
+        return domain
+
+    def _ensure_kb_initialized(self, domain: str) -> str:
+        """Ensure domain is initialized, return domain name."""
+        return _ensure_domain(self.root_dir, domain)
+
+
+# --- kb_query tool ---
+
+class KBQueryTool(KBToolBase):
+    """Query the knowledge base for entries and the mental map.
+
+    Usage:
+      - To read the mental map: domain=<domain>
+      - To search entries: domain=<domain> query=<search_term>
+      - To filter by type: domain=<domain> query=<term> type=<type>
+      - To list all entries in a domain: domain=<domain> list=true
+
+    Types: strategy, observation, fact, lesson, raw, map
+    """
+
+    name = "kb_query"
+    description = (
+        "Query the knowledge base for entries and the mental map. "
+        "Parameters: domain (required, the project/domain name), "
+        "query (optional, search term), type (optional, filter by type: "
+        "strategy|observation|fact|lesson|raw|map), list (optional, true to list all entries). "
+        "Returns the mental map first, then matching entries with their content."
+    )
+    parameters = {
+        "domain": "string (required, the project/domain name)",
+        "query": "string (optional, search term to filter entries)",
+        "type": "string (optional, filter by type: strategy|observation|fact|lesson|raw|map)",
+        "list": "string (optional, 'true' to list all entries without content)",
+    }
+
+    def execute(self, params: Dict[str, str]) -> ToolResult:
+        domain = self._get_domain(params)
+        domain = self._ensure_kb_initialized(domain)
+
+        query = params.get("query", "").lower()
+        entry_type = params.get("type", "")
+        do_list = params.get("list", "").lower() == "true"
+
+        results = []
+        map_found = False
+
+        # Always include the mental map
+        map_path = os.path.join(_domain_dir(self.root_dir, domain), "_map.md")
+        if os.path.isfile(map_path):
+            try:
+                with open(map_path, "r", encoding="utf-8") as f:
+                    map_text = f.read()
+                fm, body = _parse_frontmatter(map_text)
+                if not query or any(query in k.lower() or query in v.lower()
+                                   for k, v in fm.items()) or query in body.lower():
+                    results.append({
+                        "title": fm.get("title", "Mental Map"),
+                        "type": "map",
+                        "content": body[:2000] if not do_list else "[content omitted — use query without list=true]",
+                        "is_map": True,
+                    })
+                    map_found = True
+            except Exception:
+                pass
+
+        # Search entries
+        entries = _list_entries(self.root_dir, domain)
+        for fname in entries:
+            fpath = os.path.join(_domain_dir(self.root_dir, domain), fname)
+            try:
+                with open(fpath, "r", encoding="utf-8") as f:
+                    text = f.read()
+                fm, body = _parse_frontmatter(text)
+
+                # Filter by type
+                if entry_type and fm.get("type", "") != entry_type:
+                    continue
+
+                # Filter by query
+                searchable = f"{fm.get('title', '')} {fm.get('tags', '')} {body}".lower()
+                if query and query not in searchable:
+                    continue
+
+                results.append({
+                    "title": fm.get("title", fname),
+                    "type": fm.get("type", "fact"),
+                    "tags": fm.get("tags", []),
+                    "content": body[:2000] if not do_list else "[content omitted]",
+                    "filename": fname,
+                })
+            except Exception:
+                continue
+
+        if not results:
+            return ToolResult(
+                True,
+                f"No entries found in domain '{domain}'."
+                + (f" (query: '{query}')" if query else ""),
+                summary=f"No entries found for domain '{domain}'.",
+            )
+
+        # Format results
+        lines = [f"Knowledge Base — Domain: {domain.title()}"]
+        lines.append(f"Entries found: {len(results)}\n")
+
+        for i, r in enumerate(results, 1):
+            icon = "🗺️" if r.get("is_map") else "📄"
+            lines.append(f"---")
+            lines.append(f"{icon} {r.get('title', 'Untitled')}")
+            lines.append(f"Type: {r.get('type', 'unknown')}")
+            if r.get("tags"):
+                lines.append(f"Tags: {', '.join(r['tags'])}")
+            lines.append(f"Content:\n{r.get('content', '')}")
+            lines.append("")
+
+        return ToolResult(
+            True,
+            "\n".join(lines),
+            summary=f"Found {len(results)} entry/entries in domain '{domain}'.",
+        )
+
+
+# --- kb_write tool ---
+
+class KBWriteTool(KBToolBase):
+    """Write a new entry to the knowledge base.
+
+    Creates a new entry file in the specified domain.
+    The entry is auto-categorized and date-stamped.
+
+    Parameters:
+      domain: the project/domain name (auto-detected if omitted)
+      type: the entry type (strategy|observation|fact|lesson|raw|map)
+      title: a descriptive title for the entry
+      tags: comma-separated tags (optional)
+      content: the body text of the entry
+    """
+
+    name = "kb_write"
+    description = (
+        "Write a new entry to the knowledge base. "
+        "Parameters: domain (the project/domain, auto-detected if omitted), "
+        "type (strategy|observation|fact|lesson|raw|map), "
+        "title (descriptive title), "
+        "tags (comma-separated, optional), "
+        "content (the entry body text). "
+        "Creates a date-stamped file in the domain directory."
+    )
+    parameters = {
+        "domain": "string (optional, auto-detected if omitted)",
+        "type": "string (strategy|observation|fact|lesson|raw|map)",
+        "title": "string (descriptive title)",
+        "tags": "string (comma-separated, optional)",
+        "content": "string (the entry body)",
+    }
+
+    def execute(self, params: Dict[str, str]) -> ToolResult:
+        domain = self._get_domain(params)
+        domain = self._ensure_kb_initialized(domain)
+
+        entry_type = params.get("type", "fact")
+        title = params.get("title", "Untitled")
+        tags_str = params.get("tags", "")
+        content = params.get("content", "")
+
+        # Parse tags
+        tags = [t.strip() for t in tags_str.split(",") if t.strip()] if tags_str else []
+
+        # Generate slug
+        slug = _generate_slug(domain, title)
+
+        # Check for collision — append counter if needed
+        fpath = _entry_path(self.root_dir, domain, slug)
+        counter = 1
+        while os.path.exists(fpath):
+            slug = f"{slug}-{counter}"
+            fpath = _entry_path(self.root_dir, domain, slug)
+            counter += 1
+
+        now = datetime.now().strftime("%Y-%m-%d")
+        entry = {
+            "title": title,
+            "type": entry_type,
+            "domain": domain,
+            "tags": tags,
+            "created": now,
+            "updated": now,
+        }
+
+        frontmatter = _build_frontmatter(entry)
+        with open(fpath, "w", encoding="utf-8") as f:
+            f.write(f"{frontmatter}\n\n{content}")
+
+        return ToolResult(
+            True,
+            f"Entry written: {title}\n"
+            f"Domain: {domain}\n"
+            f"Type: {entry_type}\n"
+            f"File: kb/{domain}/{slug}.md",
+            summary=f"Written entry '{title}' to domain '{domain}'.",
+        )
+
+
+# --- kb_update tool ---
+
+class KBUpdateTool(KBToolBase):
+    """Update an existing knowledge base entry.
+
+    Modifies an existing entry by filename or title in the specified domain.
+    Supports updating the body, tags, or both.
+
+    Parameters:
+      domain: the project/domain name
+      filename: the entry filename (from kb_query results)
+      title: new title (optional)
+      content: new body content (optional)
+      tags: new comma-separated tags (optional)
+    """
+
+    name = "kb_update"
+    description = (
+        "Update an existing knowledge base entry. "
+        "Parameters: domain (required), filename (the entry file from kb_query), "
+        "title (new title, optional), content (new body, optional), "
+        "tags (new comma-separated tags, optional). "
+        "Updates the entry in place, preserving the file path."
+    )
+    parameters = {
+        "domain": "string (required, the project/domain name)",
+        "filename": "string (the entry filename from kb_query results)",
+        "title": "string (new title, optional)",
+        "content": "string (new body content, optional)",
+        "tags": "string (new comma-separated tags, optional)",
+    }
+
+    def execute(self, params: Dict[str, str]) -> ToolResult:
+        domain = self._ensure_kb_initialized(params.get("domain", ""))
+        filename = params.get("filename", "")
+        new_title = params.get("title", "")
+        new_content = params.get("content", "")
+        new_tags = params.get("tags", "")
+
+        fpath = os.path.join(_domain_dir(self.root_dir, domain), filename)
+        if not os.path.isfile(fpath):
+            return ToolResult(
+                False, "",
+                error=f"Entry not found: {filename}",
+            )
+
+        with open(fpath, "r", encoding="utf-8") as f:
+            text = f.read()
+
+        fm, body = _parse_frontmatter(text)
+
+        if new_title:
+            fm["title"] = new_title
+        if new_tags:
+            fm["tags"] = [t.strip() for t in new_tags.split(",") if t.strip()]
+        if new_content:
+            body = new_content
+        fm["updated"] = datetime.now().strftime("%Y-%m-%d")
+
+        new_text = _build_frontmatter(fm) + f"\n\n{body}"
+        with open(fpath, "w", encoding="utf-8") as f:
+            f.write(new_text)
+
+        return ToolResult(
+            True,
+            f"Updated entry: {fm.get('title', filename)}\n"
+            f"File: kb/{domain}/{filename}",
+            summary=f"Updated entry '{filename}' in domain '{domain}'.",
+        )

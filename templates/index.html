@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -8,16 +9,27 @@
 </head>
 
 <body>
-    <!-- Loading Screen -->
-    {% include "loading_screen.html" %}
-
     <div class="app-layout">
         <!-- Sidebar -->
         <aside class="sidebar">
             <div class="sidebar-header">
-                <h1>⛏️ AI BUILDER</h1>
+                <h1>AI BUILDER</h1>
             </div>
             <nav class="sidebar-nav" role="navigation" aria-label="Main navigation">
+                <pre style="text-align:center; width:100%;">
+ ___            ___
+\   \          /   \
+\___ \        /   __/
+ \   \      /    __/
+ \___\______/  __/
+    \_       _/
+      | @ @  \_
+|
+     _/     /\
+      /o)  (o/\ \_
+    \_____/ /
+      \____/
+</pre>
                 <button class="tab-btn active" data-tab="projects" aria-selected="true" tabindex="0">
                     <span class="nav-icon">📁</span> Projects
                 </button>
@@ -26,6 +38,9 @@
                 </button>
                 <button class="tab-btn" data-tab="settings" aria-selected="false" tabindex="-1">
                     <span class="nav-icon">⚡</span> Settings
+                </button>
+                <button class="tab-btn" data-tab="kb" aria-selected="false" tabindex="-1">
+                    <span class="nav-icon">🧠</span> Knowledge Base
                 </button>
             </nav>
         </aside>
@@ -37,8 +52,10 @@
                 <div class="panel-header">
                     <h2>Projects</h2>
                     <div class="header-actions">
-                        <button class="btn btn-secondary" id="show-archived-btn" onclick="toggleArchived()">SHOW ARCHIVED</button>
-                        <button class="btn btn-primary" id="show-create-form" onclick="toggleCreateForm()">+ NEW PROJECT</button>
+                        <button class="btn btn-secondary" id="show-archived-btn" onclick="toggleArchived()">SHOW
+                            ARCHIVED</button>
+                        <button class="btn btn-primary" id="show-create-form" onclick="toggleCreateForm()">+ NEW
+                            PROJECT</button>
                     </div>
                 </div>
 
@@ -52,11 +69,13 @@
                         </div>
                         <div class="form-group">
                             <label for="add-root-path">Root Directory *</label>
-                            <input type="text" id="add-root-path" name="rootDirectory" required placeholder="/path/to/your/project">
+                            <input type="text" id="add-root-path" name="rootDirectory" required
+                                placeholder="/path/to/your/project">
                         </div>
                         <div class="form-group">
                             <label for="add-instructions">Instructions</label>
-                            <textarea id="add-instructions" name="instructions" rows="4" placeholder="What should the agent do?"></textarea>
+                            <textarea id="add-instructions" name="instructions" rows="4"
+                                placeholder="What should the agent do?"></textarea>
                         </div>
                         <div class="form-group">
                             <label>Disable These Tools</label>
@@ -107,10 +126,14 @@
                         </div>
 
                         <div class="form-actions">
-                            <button type="button" class="btn btn-primary run-btn" id="details-run-btn" onclick="runProject(currentProjectId)">RUN AI BUILDER</button>
-                            <button type="button" class="btn btn-info" id="details-live-btn" onclick="openViewInNewTab(currentProjectId)" style="display:none;">👁 VIEW</button>
-                            <button type="button" class="btn btn-danger" id="details-stop-btn" onclick="stopProject(currentProjectId)" style="display:none;">STOP</button>
-                            <button type="button" class="btn btn-danger" onclick="deleteProject(currentProjectId)">DELETE</button>
+                            <button type="button" class="btn btn-primary run-btn" id="details-run-btn"
+                                onclick="runProject(currentProjectId)">RUN AI BUILDER</button>
+                            <button type="button" class="btn btn-info" id="details-live-btn"
+                                onclick="openViewInNewTab(currentProjectId)" style="display:none;">👁 VIEW</button>
+                            <button type="button" class="btn btn-danger" id="details-stop-btn"
+                                onclick="stopProject(currentProjectId)" style="display:none;">STOP</button>
+                            <button type="button" class="btn btn-danger"
+                                onclick="deleteProject(currentProjectId)">DELETE</button>
                         </div>
                     </form>
                 </div>
@@ -154,11 +177,13 @@
                         <!-- Full-width text fields -->
                         <div class="setting-row full-width">
                             <label for="set-custom-endpoint-url">Endpoint URL</label>
-                            <input type="text" id="set-custom-endpoint-url" name="custom_endpoint_url" placeholder="http://127.0.0.1:8080/v1/chat/completions">
+                            <input type="text" id="set-custom-endpoint-url" name="custom_endpoint_url"
+                                placeholder="http://127.0.0.1:8080/v1/chat/completions">
                         </div>
                         <div class="setting-row full-width">
                             <label for="set-custom-api-key">API Key</label>
-                            <input type="text" id="set-custom-api-key" name="custom_api_key" placeholder="«redacted:sk-…»">
+                            <input type="text" id="set-custom-api-key" name="custom_api_key"
+                                placeholder="«redacted:sk-…»">
                         </div>
                         <div class="setting-row full-width">
                             <label for="set-custom-model-name">Model Name</label>
@@ -179,11 +204,13 @@
                         </div>
                         <div class="setting-row">
                             <label for="set-max-tool-result-length">Max Tool Result Length</label>
-                            <input type="number" id="set-max-tool-result-length" name="max_tool_result_length" value="10000">
+                            <input type="number" id="set-max-tool-result-length" name="max_tool_result_length"
+                                value="10000">
                         </div>
                         <div class="setting-row">
                             <label for="set-max-context-tokens">Max Context Tokens (0=unlimited)</label>
-                            <input type="number" id="set-max-context-tokens" name="max_context_tokens" value="0" placeholder="e.g. 32000">
+                            <input type="number" id="set-max-context-tokens" name="max_context_tokens" value="0"
+                                placeholder="e.g. 32000">
                         </div>
                         <!-- Full-width path fields -->
                         <div class="setting-row full-width">
@@ -204,10 +231,34 @@
                         </div>
                         <div class="setting-row full-width">
                             <label for="set-shared-tools-dir">Shared Tools Directory</label>
-                            <input type="text" id="set-shared-tools-dir" name="shared_tools_dir" placeholder="/path/to/shared/tools">
+                            <input type="text" id="set-shared-tools-dir" name="shared_tools_dir"
+                                placeholder="/path/to/shared/tools">
+                        </div>
+                        <div class="setting-row full-width">
+                            <label for="set-shared-kb-path">Shared KB Path (optional)</label>
+                            <input type="text" id="set-shared-kb-path" name="shared_kb_path"
+                                placeholder="/path/to/shared/kb — leave empty for per-project KB">
                         </div>
                     </div>
                 </form>
+            </div>
+
+            <!-- Knowledge Base Panel -->
+            <div id="kb-panel" class="panel" role="tabpanel">
+                <div class="panel-header">
+                    <h2>Knowledge Base</h2>
+                    <div class="header-actions">
+                        <select id="kb-domain-select" onchange="loadKBEntries()">
+                            <option value="">Select domain...</option>
+                        </select>
+                        <button class="btn btn-secondary" onclick="exportKB('html')">EXPORT HTML</button>
+                        <button class="btn btn-secondary" onclick="exportKB('confluence')">EXPORT CONFLUENCE</button>
+                        <button class="btn btn-secondary" onclick="exportKB('pdf')">EXPORT PDF</button>
+                    </div>
+                </div>
+                <div id="kb-content" class="kb-content">
+                    <div class="loading">Select a domain to view knowledge base entries.</div>
+                </div>
             </div>
         </main>
     </div>
@@ -224,4 +275,5 @@
 
     <script src="/static/site.js"></script>
 </body>
+
 </html>

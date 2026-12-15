@@ -10,25 +10,6 @@ let chatId = null;         // Currently open chat
 let AVAILABLE_TOOLS = [];  // All tool names (loaded from backend)
 let _loadingScreenEl = null; // Cached reference to loading screen element
 
-// === Loading Screen Helpers ===
-function _showLoadingScreen() {
-    if (!_loadingScreenEl) _loadingScreenEl = document.getElementById('loading-screen');
-    if (_loadingScreenEl) {
-        _loadingScreenEl.classList.remove('fade-out');
-    }
-}
-
-function _hideLoadingScreen() {
-    if (!_loadingScreenEl) _loadingScreenEl = document.getElementById('loading-screen');
-    if (_loadingScreenEl) {
-        _loadingScreenEl.classList.add('fade-out');
-        setTimeout(function() {
-            if (_loadingScreenEl && _loadingScreenEl.parentNode) {
-                _loadingScreenEl.parentNode.removeChild(_loadingScreenEl);
-            }
-        }, 500);
-    }
-}
 
 // === Core State Fetch ===
 async function fetchState() {
@@ -46,11 +27,6 @@ async function fetchState() {
 
 // === Init ===
 async function initUI() {
-    // Loading screen: show for at least 2.5s so the moose gets a moment
-    const loadingScreen = document.getElementById('loading-screen');
-    const minLoadTime = 2500; // 2.5 seconds minimum
-    const loadStartTime = Date.now();
-
     await fetchState();
 
     fetch('/api/tools/status')
@@ -87,21 +63,15 @@ async function initUI() {
             if (panelId === 'projects-panel' || panelId === 'project-details-panel') renderProjects();
             else if (panelId === 'chat-panel') loadChats();
         }
-    }, 5000);
+    }, 1000);
 
     // Fade out loading screen after minimum time or when state is ready
-    const elapsed = Date.now() - loadStartTime;
-    const remaining = Math.max(0, minLoadTime - elapsed);
     setTimeout(() => {
         if (loadingScreen) {
+            alert('got here');
             loadingScreen.classList.add('fade-out');
-            setTimeout(() => {
-                if (loadingScreen.parentNode) {
-                    loadingScreen.parentNode.removeChild(loadingScreen);
-                }
-            }, 500);
         }
-    }, remaining);
+    }, 3000);
 }
 
 // === Tab Management ===
@@ -351,24 +321,18 @@ function selectProject(projectId) {
     document.getElementById('project-details-panel').classList.add('active');
     window.scrollTo(0, 0);
 
-    // Show loading screen while project data loads
-    _showLoadingScreen();
-
     var project = (_uiState.projects || []).find(function(p) { return p.id === projectId; });
     if (!project) {
         fetch('/api/projects/' + projectId)
             .then(function(r) { return r.json(); })
             .then(function(proj) {
                 _populateProjectForm(proj);
-                _hideLoadingScreen();
             })
             .catch(function(err) {
                 console.error('Failed to load project details:', err);
-                _hideLoadingScreen();
             });
     } else {
         _populateProjectForm(project);
-        _hideLoadingScreen();
     }
 }
 
@@ -382,10 +346,29 @@ function _populateProjectForm(project) {
     safeSet('details-project-name-form', project.name || '');
     safeSet('details-root-dir', project.rootDirectory || '');
     safeSet('details-instructions', project.instructions || '');
+
+    // Load project tool preferences
     fetch('/api/projects/' + project.id + '/tools')
         .then(function(r) { return r.json(); })
         .then(function(toolData) {
-            buildToolSelector(toolData.disabled_tools || [], toolData.custom_tools || []);
+            // If AVAILABLE_TOOLS hasn't loaded yet, poll until it does
+            if (AVAILABLE_TOOLS.length === 0) {
+                var attempts = 0;
+                var retry = function() {
+                    attempts++;
+                    if (AVAILABLE_TOOLS.length > 0) {
+                        buildToolSelector(toolData.disabled_tools || [], toolData.custom_tools || []);
+                    } else if (attempts < 60) {
+                        setTimeout(retry, 100);
+                    } else {
+                        // Timeout — render what we can
+                        buildToolSelector(toolData.disabled_tools || [], toolData.custom_tools || []);
+                    }
+                };
+                retry();
+            } else {
+                buildToolSelector(toolData.disabled_tools || [], toolData.custom_tools || []);
+            }
         })
         .catch(function(err) {
             console.error('Failed to load project tools:', err);
@@ -726,6 +709,7 @@ function loadSettingsUI() {
     set('set-java-home', settings.java_home || '');
     set('set-dotnet-cli', settings.dotnet_cli_path || '');
     set('set-shared-tools-dir', settings.shared_tools_dir || '');
+    set('set-shared-kb-path', settings.shared_kb_path || '');
 }
 
 function saveSettings() {
@@ -743,6 +727,7 @@ function saveSettings() {
         max_tool_result_length: document.getElementById('set-max-tool-result-length').value,
         max_context_tokens: document.getElementById('set-max-context-tokens').value,
         shared_tools_dir: document.getElementById('set-shared-tools-dir').value,
+        shared_kb_path: document.getElementById('set-shared-kb-path').value,
     };
     fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings) })
         .then(function(r) { return r.json(); })
@@ -774,6 +759,23 @@ function escapeHtml(str) {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
+}
+
+function formatMarkdown(text) {
+    if (!text) return '';
+    var lines = text.split('\n');
+    var html = [];
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i].trim();
+        if (line === '') { html.push('<br>'); continue; }
+        if (line.startsWith('### ')) { html.push('<strong>' + escapeHtml(line.slice(4)) + '</strong>'); continue; }
+        if (line.startsWith('## ')) { html.push('<strong style="font-size:12px;">' + escapeHtml(line.slice(3)) + '</strong>'); continue; }
+        if (line.startsWith('# ')) { html.push('<strong style="font-size:13px;">' + escapeHtml(line.slice(2)) + '</strong>'); continue; }
+        if (line.startsWith('- ')) { html.push('<div style="margin-left:8px;">• ' + escapeHtml(line.slice(2)) + '</div>'); continue; }
+        if (line.startsWith('`') && line.endsWith('`')) { html.push('<code>' + escapeHtml(line.slice(1, -1)) + '</code>'); continue; }
+        html.push(escapeHtml(line));
+    }
+    return html.join('\n');
 }
 
 function copyToClipboard(text, buttonEl) {
@@ -901,3 +903,162 @@ document.addEventListener('DOMContentLoaded', function() {
 
     initUI();
 });
+
+// ============================================================
+// Knowledge Base Tab
+// ============================================================
+var _kbCurrentDomain = '';
+var _kbCurrentProjectId = '';
+
+function loadKBDomains() {
+    fetch('/api/kb/domains')
+        .then(function(r) { return r.json(); })
+        .then(function(domains) {
+            var sel = document.getElementById('kb-domain-select');
+            sel.innerHTML = '<option value="">Select domain...</option>';
+            domains.forEach(function(d) {
+                var opt = document.createElement('option');
+                opt.value = d.domain + '|' + d.project_id;
+                opt.textContent = d.project_name + ' / ' + d.domain + ' (' + d.entry_count + ' entries)';
+                sel.appendChild(opt);
+            });
+        })
+        .catch(function(err) {
+            console.error('Failed to load KB domains:', err);
+        });
+}
+
+function loadKBEntries() {
+    var sel = document.getElementById('kb-domain-select');
+    var val = sel.value;
+    if (!val) {
+        document.getElementById('kb-content').innerHTML = '<div class="loading">Select a domain to view knowledge base entries.</div>';
+        _kbCurrentDomain = '';
+        _kbCurrentProjectId = '';
+        return;
+    }
+    var parts = val.split('|');
+    var domain = parts[0];
+    var projectId = parts[1];
+    _kbCurrentDomain = domain;
+    _kbCurrentProjectId = projectId;
+
+    document.getElementById('kb-content').innerHTML = '<div class="loading">Loading entries...</div>';
+
+    fetch('/api/kb/entries', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({domain: domain, project_id: projectId})
+    })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+        renderKBContent(data);
+    })
+    .catch(function(err) {
+        document.getElementById('kb-content').innerHTML = '<div class="loading">Error loading entries: ' + err.message + '</div>';
+    });
+}
+
+function renderKBContent(data) {
+    var container = document.getElementById('kb-content');
+    var html = '';
+
+    // Mental map
+    if (data.map) {
+        html += '<div class="kb-map">';
+        html += '<h3>🗺️ ' + escapeHtml(data.map.title) + '</h3>';
+        html += '<div class="kb-map-content">' + formatMarkdown(data.map.content) + '</div>';
+        html += '</div>';
+    }
+
+    // Entries grouped by type
+    if (data.entries && data.entries.length > 0) {
+        var byType = {};
+        data.entries.forEach(function(e) {
+            if (!byType[e.type]) byType[e.type] = [];
+            byType[e.type].push(e);
+        });
+
+        Object.keys(byType).sort().forEach(function(type) {
+            html += '<div class="kb-type-section">';
+            html += '<h3>' + escapeHtml(type.charAt(0).toUpperCase() + type.slice(1)) + ' (' + byType[type].length + ')</h3>';
+            byType[type].forEach(function(e) {
+                html += '<div class="kb-entry">';
+                html += '<div class="kb-entry-header">';
+                html += '<strong>' + escapeHtml(e.title) + '</strong>';
+                if (e.tags && e.tags.length > 0) {
+                    html += ' <span class="kb-tags">';
+                    e.tags.forEach(function(t) { html += '<span class="kb-tag">' + escapeHtml(t) + '</span>'; });
+                    html += '</span>';
+                }
+                html += ' <span class="kb-meta">' + (e.created || '') + '</span>';
+                html += '</div>';
+                html += '<div class="kb-entry-content">' + formatMarkdown(e.content) + '</div>';
+                html += '</div>';
+            });
+            html += '</div>';
+        });
+    } else if (!data.entries || data.entries.length === 0) {
+        html += '<div class="loading">No entries yet. The agent will populate the KB as it works.</div>';
+    }
+
+    container.innerHTML = html;
+}
+
+function exportKB(format) {
+    if (!_kbCurrentDomain || !_kbCurrentProjectId) {
+        showNotification('Please select a domain first.', 'error');
+        return;
+    }
+
+    fetch('/api/kb/export', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            domain: _kbCurrentDomain,
+            project_id: _kbCurrentProjectId,
+            format: format
+        })
+    })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+        if (data.error) {
+            showNotification('Export failed: ' + data.error, 'error');
+            return;
+        }
+        if (data.status === 'html_ready') {
+            // Open in new tab for PDF print
+            window.open(data.print_url, '_blank');
+        } else {
+            // Download the file
+            var a = document.createElement('a');
+            a.href = '/kb_exports/' + data.path.split('/').pop();
+            a.download = data.path.split('/').pop();
+            a.click();
+        }
+        showNotification('KB exported as ' + format.toUpperCase() + '.', 'success');
+    })
+    .catch(function(err) {
+        showNotification('Export failed: ' + err.message, 'error');
+    });
+}
+
+function initUI() {
+    // ... existing code ...
+    // Load KB domains on state load
+    var origInit = window.initUI;
+    window.initUI = function() {
+        if (origInit) origInit();
+        loadKBDomains();
+    };
+}
+
+// Fallback: if initUI is already defined, just add KB loading
+(function() {
+    var origInit = window.initUI;
+    window.initUI = function() {
+        if (origInit) origInit();
+        loadKBDomains();
+    };
+})();
+

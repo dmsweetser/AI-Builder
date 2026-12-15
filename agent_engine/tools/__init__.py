@@ -30,6 +30,7 @@ from agent_engine.tools.respond_to_user import RespondToUserTool
 from agent_engine.tools.request_user_input import RequestUserInputTool
 from agent_engine.tools.task_completed import TaskCompletedTool
 from agent_engine.tools.project_tool_loader import ProjectToolLoader
+from agent_engine.tools.kb_tool import KBQueryTool, KBWriteTool, KBUpdateTool
 
 # ------------------------------------------------------------------
 # Module-level static registry — created exactly once at import.
@@ -56,6 +57,7 @@ def _init_builtin_classes():
         CheckSyntaxTool,
         CreateToolTool,
         RespondToUserTool, RequestUserInputTool, TaskCompletedTool,
+        KBQueryTool, KBWriteTool, KBUpdateTool,
     ]:
         _instance = _cls("/tmp")
         _BUILTIN_TOOL_CLASSES[_instance.name] = _cls

@@ -17,6 +17,7 @@ import logging
 from datetime import datetime
 from flask import Flask, Response, request, jsonify, render_template, send_from_directory
 import html
+from typing import Any, Dict, List, Optional
 from agent_engine import run as agent_run
 from agent_engine import get_job_state_repo
 
@@ -121,6 +122,7 @@ def _load_settings_unlocked():
     loaded.setdefault('java_home', "")
     loaded.setdefault('dotnet_cli_path', "")
     loaded.setdefault('shared_tools_dir', "")
+    loaded.setdefault('shared_kb_path', "")
 
     return loaded
 
@@ -158,6 +160,12 @@ def save_settings(settings):
                     registry.set_shared_tools_dir('')
             except Exception:
                 pass
+            # Store shared_kb_path in global settings for KB tools to read
+            shared_kb = settings.get('shared_kb_path', '')
+            from agent_engine.config import set_global_settings
+            gs = get_settings()
+            gs['shared_kb_path'] = shared_kb
+            set_global_settings(gs)
         except Exception as e:
             logging.error(f"Failed to save settings: {e}")
 
@@ -1541,6 +1549,326 @@ def api_get_tool_status():
     """Return the enabled/disabled status of all known tools."""
     registry = get_registry()
     return jsonify(registry.get_tool_status())
+
+
+# --- Routes: Knowledge Base ---
+
+def _parse_frontmatter(text: str) -> tuple:
+    """Parse YAML-like frontmatter from a Markdown string.
+
+    Returns (frontmatter_dict, body_string).
+    """
+    body = text
+    fm = {}
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        if len(parts) >= 3:
+            body = parts[2].strip()
+            for line in parts[1].strip().split("\n"):
+                line = line.strip()
+                if ":" in line:
+                    key, _, val = line.partition(":")
+                    key = key.strip()
+                    val = val.strip()
+                    if val.startswith("[") and val.endswith("]"):
+                        val = [
+                            x.strip().strip('"').strip("'")
+                            for x in val[1:-1].split(",")
+                            if x.strip()
+                        ]
+                    else:
+                        val = val.strip('"').strip("'")
+                    fm[key] = val
+    return fm, body
+
+_KB_EXPORTS_DIR = None
+
+def _get_kb_exports_dir():
+    global _KB_EXPORTS_DIR
+    if _KB_EXPORTS_DIR is None:
+        _KB_EXPORTS_DIR = os.path.join(_AIB_INSTANCE, "kb_exports")
+        os.makedirs(_KB_EXPORTS_DIR, exist_ok=True)
+    return _KB_EXPORTS_DIR
+
+@app.route("/api/kb/domains", methods=["GET"])
+def api_kb_domains():
+    """List all KB domains across all projects."""
+    projects = load_projects()
+    domains = {}
+    for p in projects:
+        root = p.get("rootDirectory", "")
+        pid = p.get("id", "")
+        kb_dir = os.path.join(root, "kb")
+        if os.path.isdir(kb_dir):
+            for d in os.listdir(kb_dir):
+                dpath = os.path.join(kb_dir, d)
+                if os.path.isdir(dpath):
+                    domains[f"{pid}:{d}"] = {
+                        "domain": d,
+                        "project_id": pid,
+                        "project_name": p.get("name", ""),
+                        "root_dir": root,
+                        "entry_count": len([f for f in os.listdir(dpath) if f.endswith(".md") and not f.startswith("_")]),
+                        "has_map": os.path.isfile(os.path.join(dpath, "_map.md")),
+                    }
+    return jsonify(list(domains.values()))
+
+@app.route("/api/kb/entries", methods=["GET", "POST"])
+def api_kb_entries():
+    """Get all entries for a domain."""
+    data = request.get_json(silent=True) or (request.args.to_dict() if request.method == "GET" else {})
+    domain = data.get("domain", "")
+    project_id = data.get("project_id", "")
+    if not domain or not project_id:
+        return jsonify({"error": "domain and project_id required"}), 400
+
+    # Find project root
+    project, _ = get_project(project_id)
+    if not project:
+        return jsonify({"error": "Project not found"}), 404
+
+    root_dir = project.get("rootDirectory", "")
+    d = os.path.join(root_dir, "kb", domain)
+    if not os.path.isdir(d):
+        return jsonify({"entries": [], "map": None})
+
+    # Read map
+    map_entry = None
+    map_path = os.path.join(d, "_map.md")
+    if os.path.isfile(map_path):
+        with open(map_path, "r", encoding="utf-8") as f:
+            map_text = f.read()
+        fm, body = _parse_frontmatter(map_text)
+        map_entry = {"title": fm.get("title", "Mental Map"), "content": body}
+
+    entries = []
+    for fname in sorted(os.listdir(d)):
+        if not fname.endswith(".md") or fname.startswith("_"):
+            continue
+        fpath = os.path.join(d, fname)
+        with open(fpath, "r", encoding="utf-8") as f:
+            text = f.read()
+        fm, body = _parse_frontmatter(text)
+        entries.append({
+            "filename": fname,
+            "title": fm.get("title", fname),
+            "type": fm.get("type", "fact"),
+            "tags": fm.get("tags", []),
+            "created": fm.get("created", ""),
+            "updated": fm.get("updated", ""),
+            "content": body,
+        })
+
+    return jsonify({"map": map_entry, "entries": entries})
+
+@app.route("/api/kb/export", methods=["POST"])
+def api_kb_export():
+    """Export the KB to HTML, PDF, or Confluence markdown."""
+    data = request.get_json(silent=True) or {}
+    domain = data.get("domain", "")
+    project_id = data.get("project_id", "")
+    fmt = data.get("format", "html")
+    if not domain or not project_id:
+        return jsonify({"error": "domain and project_id required"}), 400
+
+    project, _ = get_project(project_id)
+    if not project:
+        return jsonify({"error": "Project not found"}), 404
+
+    root_dir = project.get("rootDirectory", "")
+    d = os.path.join(root_dir, "kb", domain)
+    if not os.path.isdir(d):
+        return jsonify({"error": "Domain not found"}), 404
+
+    # Read all entries
+    map_entry = None
+    map_path = os.path.join(d, "_map.md")
+    if os.path.isfile(map_path):
+        with open(map_path, "r", encoding="utf-8") as f:
+            fm, body = _parse_frontmatter(f.read())
+            map_entry = {"title": fm.get("title", ""), "content": body}
+
+    entries = []
+    for fname in sorted(os.listdir(d)):
+        if not fname.endswith(".md") or fname.startswith("_"):
+            continue
+        with open(os.path.join(d, fname), "r", encoding="utf-8") as f:
+            fm, body = _parse_frontmatter(f.read())
+            entries.append({
+                "filename": fname,
+                "title": fm.get("title", fname),
+                "type": fm.get("type", "fact"),
+                "tags": fm.get("tags", []),
+                "created": fm.get("created", ""),
+                "updated": fm.get("updated", ""),
+                "content": body,
+            })
+
+    if fmt == "html":
+        content = _export_html(domain, map_entry, entries)
+        export_dir = _get_kb_exports_dir()
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        fpath = os.path.join(export_dir, f"kb_{domain}_{ts}.html")
+        with open(fpath, "w", encoding="utf-8") as f:
+            f.write(content)
+        return jsonify({"status": "exported", "format": "html", "path": fpath})
+
+    elif fmt == "confluence":
+        content = _export_confluence(domain, map_entry, entries)
+        export_dir = _get_kb_exports_dir()
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        fpath = os.path.join(export_dir, f"kb_{domain}_{ts}.txt")
+        with open(fpath, "w", encoding="utf-8") as f:
+            f.write(content)
+        return jsonify({"status": "exported", "format": "confluence", "path": fpath})
+
+    elif fmt == "pdf":
+        # Generate HTML, then return a flag for the UI to trigger PDF print
+        content = _export_html(domain, map_entry, entries)
+        export_dir = _get_kb_exports_dir()
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        fpath = os.path.join(export_dir, f"kb_{domain}_{ts}.html")
+        with open(fpath, "w", encoding="utf-8") as f:
+            f.write(content)
+        return jsonify({"status": "html_ready", "format": "pdf", "path": fpath, "print_url": f"/kb_exports/{os.path.basename(fpath)}"})
+
+    return jsonify({"error": f"Unknown format: {fmt}"}), 400
+
+def _export_html(domain: str, map_entry: Optional[dict], entries: list) -> str:
+    """Generate a clean HTML export of the KB."""
+    sections = []
+
+    # Mental map
+    if map_entry:
+        sections.append(f"<section id='map'>")
+        sections.append(f"<h1>{_esc(map_entry['title'])}</h1>")
+        sections.append(f"<div class='map-content'>{_md_to_html(map_entry['content'])}</div>")
+        sections.append(f"</section>")
+
+    # Entries grouped by type
+    by_type = {}
+    for e in entries:
+        t = e["type"]
+        if t not in by_type:
+            by_type[t] = []
+        by_type[t].append(e)
+
+    for t in sorted(by_type.keys()):
+        sections.append(f"<section id='type-{t}'>")
+        sections.append(f"<h2>{t.title()} ({len(by_type[t])})</h2>")
+        for e in by_type[t]:
+            sections.append(f"<article class='entry'>")
+            sections.append(f"<h3>{_esc(e['title'])}</h3>")
+            if e.get("tags"):
+                tags = " ".join(f"<span class='tag'>{_esc(t)}</span>" for t in e["tags"])
+                sections.append(f"<div class='meta'>{tags} &nbsp;|&nbsp; {e.get('created', '')} &nbsp;|&nbsp; Updated: {e.get('updated', '')}</div>")
+            sections.append(f"<div class='entry-content'>{_md_to_html(e['content'])}</div>")
+            sections.append(f"</article>")
+        sections.append(f"</section>")
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KB Export — {domain.title()}</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 800px; margin: 0 auto; padding: 2rem; color: #1a1a2e; line-height: 1.6; }}
+  h1 {{ color: #16213e; border-bottom: 2px solid #0f3460; padding-bottom: 0.5rem; }}
+  h2 {{ color: #0f3460; margin-top: 2rem; }}
+  h3 {{ color: #1a1a2e; margin-top: 1.5rem; }}
+  .entry {{ background: #f8f9fa; padding: 1rem; margin: 1rem 0; border-left: 3px solid #0f3460; border-radius: 4px; }}
+  .meta {{ color: #666; font-size: 0.85rem; margin: 0.5rem 0; }}
+  .tag {{ background: #e8eaf6; color: #3949ab; padding: 2px 8px; border-radius: 3px; font-size: 0.8rem; margin-right: 4px; }}
+  .map-content {{ background: #e3f2fd; padding: 1rem; border-radius: 4px; margin: 1rem 0; }}
+  .entry-content {{ margin-top: 0.5rem; }}
+  .entry-content pre {{ background: #f5f5f5; padding: 0.75rem; overflow-x: auto; border-radius: 4px; }}
+  .entry-content code {{ background: #f5f5f5; padding: 1px 4px; border-radius: 3px; }}
+  @media print {{ body {{ max-width: 100%; padding: 1rem; }} .entry {{ break-inside: avoid; }} }}
+</style>
+</head>
+<body>
+<h1>Knowledge Base — {domain.title()}</h1>
+<nav style="margin:1rem 0;padding:0.5rem 0;border-bottom:1px solid #ddd;">
+  <a href="#map">Mental Map</a>
+  {' | '.join(f'<a href="#type-{t}">{t.title()}</a>' for t in sorted(by_type.keys()))}
+</nav>
+{''.join(sections)}
+</body>
+</html>"""
+
+def _export_confluence(domain: str, map_entry: Optional[dict], entries: list) -> str:
+    """Generate Confluence-compatible wiki markup."""
+    lines = [f"== Knowledge Base — {domain.title()} =="]
+    lines.append("")
+
+    if map_entry:
+        lines.append(f"== {_esc(map_entry['title'])} ==")
+        lines.append(map_entry["content"])
+        lines.append("")
+
+    for e in entries:
+        lines.append(f"=== {_esc(e['title'])} (Type: {e['type']}) ===")
+        if e.get("tags"):
+            lines.append(f"Tags: {', '.join(e['tags'])}")
+        lines.append(e["content"])
+        lines.append("")
+
+    return "\n".join(lines)
+
+def _esc(s: str) -> str:
+    """Escape HTML special characters."""
+    return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+def _md_to_html(text: str) -> str:
+    """Minimal Markdown to HTML converter."""
+    if not text:
+        return ""
+    lines = text.split("\n")
+    html_lines = []
+    in_code = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            if in_code:
+                html_lines.append("</code></pre>")
+                in_code = False
+            else:
+                html_lines.append("<pre><code>")
+                in_code = True
+            continue
+        if in_code:
+            html_lines.append(_esc(line))
+            continue
+        if stripped.startswith("### "):
+            html_lines.append(f"<h4>{_esc(stripped[4:])}</h4>")
+        elif stripped.startswith("## "):
+            html_lines.append(f"<h3>{_esc(stripped[3:])}</h3>")
+        elif stripped.startswith("# "):
+            html_lines.append(f"<h2>{_esc(stripped[2:])}</h2>")
+        elif stripped.startswith("- "):
+            html_lines.append(f"<li>{_md_inline(stripped[2:])}</li>")
+        elif stripped.startswith("```"):
+            pass
+        elif stripped == "":
+            html_lines.append("")
+        else:
+            html_lines.append(f"<p>{_md_inline(stripped)}</p>")
+    return "\n".join(html_lines)
+
+def _md_inline(text: str) -> str:
+    """Convert inline Markdown (bold, italic, code)."""
+    text = text.replace("`", "&lt;/code&gt;&lt;code&gt;")  # rough code
+    text = text.replace("**", "")  # rough bold
+    return _esc(text)
+
+
+# --- Routes: KB Exports serving ---
+@app.route("/kb_exports/<path:filename>", methods=["GET"])
+def api_serve_kb_export(filename):
+    """Serve a KB export file."""
+    export_dir = _get_kb_exports_dir()
+    return send_from_directory(export_dir, filename)
 
 
 # --- Routes: Project Steps & Status ---
