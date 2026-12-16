@@ -504,3 +504,67 @@ class KBUpdateTool(KBToolBase):
             f"File: kb/{domain}/{filename}",
             summary=f"Updated entry '{filename}' in domain '{domain}'.",
         )
+
+# --- kb_list tool ---
+
+class KBListTool(KBToolBase):
+    """List entries in the knowledge base without full content.
+    
+    This provides an abstracted view for browsing.
+    
+    Parameters:
+      domain: the project/domain name
+      type: (optional) filter by type
+    """
+
+    name = "kb_list"
+    description = (
+        "List entries in the knowledge base without their full content. "
+        "Provides an abstracted view of titles, types, and tags. "
+        "Parameters: domain (required), type (optional, filter by type)."
+    )
+    parameters = {
+        "domain": "string (required, the project/domain name)",
+        "type": "string (optional, filter by type: strategy|observation|fact|lesson|raw|map)",
+    }
+
+    def execute(self, params: Dict[str, str]) -> ToolResult:
+        domain = self._ensure_kb_initialized(params.get("domain", ""))
+        entry_type = params.get("type", "")
+
+        entries = _list_entries(self.root_dir, domain)
+        summary_list = []
+        
+        for fname in entries:
+            fpath = os.path.join(_domain_dir(self.root_dir, domain), fname)
+            try:
+                with open(fpath, "r", encoding="utf-8") as f:
+                    text = f.read()
+                fm, _ = _parse_frontmatter(text)
+
+                if entry_type and fm.get("type", "") != entry_type:
+                    continue
+
+                summary_list.append({
+                    "title": fm.get("title", fname),
+                    "type": fm.get("type", "fact"),
+                    "tags": fm.get("tags", []),
+                    "updated": fm.get("updated", "")
+                })
+            except Exception:
+                continue
+
+        if not summary_list:
+            return ToolResult(True, f"No entries found in domain '{domain}'.", summary=f"No entries in {domain}.")
+
+        output = f"Knowledge Base Summary — Domain: {domain.title()}\n"
+        output += f"Total entries: {len(summary_list)}\n\n"
+        for i, e in enumerate(summary_list, 1):
+            output += f"{i}. [{e['type'].upper()}] {e['title']} (Tags: {', '.join(e['tags']) if e['tags'] else 'none'}) | Updated: {e['updated']}\n"
+
+        return ToolResult(
+            True,
+            output,
+            summary=f"Found {len(summary_list)} entries in domain '{domain}'."
+        )
+
