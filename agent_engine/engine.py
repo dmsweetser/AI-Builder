@@ -690,7 +690,7 @@ AVAILABLE TOOLS:{tool_defs}
 
 WORKFLOW:
 1. EXPLORE: Use list_directory, search_files, and grep_code to understand the project structure.
-2. UNDERSTAND: Use read_file to inspect relevant code.
+2. UNDERSTAND: Use read_file to inspect relevant code. Use kb_query to search for any relevant existing knowledge.
 3. PLAN: Decide what changes are needed. For large codebases, focus on specific files.
 4. MODIFY: Use write_file (new files), edit_file (targeted changes), or delete_file.
 5. VERIFY: Use check_syntax to validate your changes before moving on.
@@ -700,6 +700,7 @@ WORKFLOW:
 COMPLETION (CRITICAL - READ CAREFULLY):
 - The ONLY way to conclude a run is to use the task_completed tool.
 - When you have finished all the work described in the task instructions, call task_completed with a summary of all changes made.
+- Before calling task_completed, consolidate any knowledge gains using kb_write or kb_update, if they are available.
 - The run will IMMEDIATELY stop after task_completed is executed - no further tool calls will be made.
 - Do NOT use task_completed until you have actually used tools and made changes. You must take at least one tool action before completing.
 - If you are unsure whether the task is complete, review the task instructions and verify all requirements are met.
