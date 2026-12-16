@@ -145,7 +145,14 @@ body {
     margin-bottom: 8px;
     padding: 8px 0;
     border-bottom: 2px solid var(--mc-border);
-    letter-spacing: 1px;
+    letter-spacing: 2px;
+    text-align: center;
+    animation: moose-pulse 2s infinite ease-in-out;
+}
+
+@keyframes moose-pulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.05); }
 }
 
 /* === Main Content === */
