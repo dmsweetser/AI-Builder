@@ -8,6 +8,7 @@ let _showArchived = false; // Filter toggle (kept in memory only)
 let currentProjectId = null; // Currently selected project
 let chatId = null;         // Currently open chat
 let AVAILABLE_TOOLS = [];  // All tool names (loaded from backend)
+let TOOL_DEFINITIONS = {}; // tool_name → {description, parameters} (loaded from /api/tools/definitions)
 let _loadingScreenEl = null; // Cached reference to loading screen element
 
 
@@ -33,6 +34,11 @@ async function initUI() {
         .then(function(r) { return r.json(); })
         .then(function(toolStatus) {
             AVAILABLE_TOOLS = Object.keys(toolStatus).sort();
+            // Also fetch full definitions for tooltips
+            fetch('/api/tools/definitions')
+                .then(function(r) { return r.json(); })
+                .then(function(defs) { TOOL_DEFINITIONS = defs || {}; })
+                .catch(function() {});
             var detailsSelector = document.getElementById('details-tool-selector');
             if (detailsSelector) {
                 var projectId = document.getElementById('run-project-id')?.value;
@@ -442,6 +448,32 @@ function saveProjectChanges() {
 function buildToolSelector(disabledTools, customTools) {
     buildToolSelectorForElement('details-tool-selector', disabledTools, customTools);
 }
+
+// Build a tooltip string for a tool from its definition
+function _buildToolTooltip(toolName) {
+    var def = TOOL_DEFINITIONS[toolName];
+    if (!def) return '';
+    var parts = [];
+    if (def.description) parts.push(def.description);
+    if (def.parameters && Object.keys(def.parameters).length > 0) {
+        var params = Object.keys(def.parameters).map(function(k) {
+            return k + ': ' + def.parameters[k];
+        });
+        parts.push('Params: ' + params.join(', '));
+    }
+    return parts.join('\n\n');
+}
+
+// Build the inner HTML for a tool name with tooltip (if available)
+function _toolNameHtml(toolName) {
+    var tooltip = _buildToolTooltip(toolName);
+    if (tooltip) {
+        var escTooltip = tooltip.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        return '<span class="tool-name-text" data-tooltip="' + escTooltip + '">' + escapeHtml(toolName) + '</span>';
+    }
+    return escapeHtml(toolName);
+}
+
 function buildToolSelectorForElement(elementId, disabledTools, customTools) {
     customTools = customTools || [];
     var container = document.getElementById(elementId);
@@ -465,7 +497,7 @@ function buildToolSelectorForElement(elementId, disabledTools, customTools) {
             var isChecked = disabledTools && disabledTools.indexOf(toolName) === -1;
             html += '<label class="tool-checkbox" style="display:flex;align-items:center;gap:6px;font-size:12px;padding:4px 8px;background:var(--muted);border-radius:4px;cursor:pointer;min-width:0;">' +
                 '<input type="checkbox" class="tool-cb" data-toolname="' + escapeHtml(toolName) + '" value="' + toolName + '" data-tool-type="custom" ' + (isChecked ? 'checked' : '') + '>' +
-                '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">' + escapeHtml(toolName) + '</span> <span style="font-size:10px;color:var(--text-muted);white-space:nowrap;">(custom)</span></label>';
+                '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">' + _toolNameHtml(toolName) + '</span> <span style="font-size:10px;color:var(--text-muted);white-space:nowrap;">(custom)</span></label>';
         });
         html += '</div></div>';
     }
@@ -488,7 +520,7 @@ function buildToolSelectorForElement(elementId, disabledTools, customTools) {
         var isChecked = disabledTools && disabledTools.indexOf(toolName) === -1;
         html += '<label class="tool-checkbox" style="display:flex;align-items:center;gap:6px;font-size:12px;padding:4px 8px;background:var(--muted);border-radius:4px;cursor:pointer;min-width:0;">' +
             '<input type="checkbox" class="tool-cb" data-toolname="' + escapeHtml(toolName) + '" value="' + toolName + '" data-tool-type="builtin" ' + (isChecked ? 'checked' : '') + '>' +
-            '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">' + escapeHtml(toolName) + '</span></label>';
+            '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">' + _toolNameHtml(toolName) + '</span></label>';
     });
     html += '</div></div>';
 
@@ -1048,4 +1080,3 @@ function exportKB(format) {
         showNotification('Export failed: ' + err.message, 'error');
     });
 }
-

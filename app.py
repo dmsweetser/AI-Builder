@@ -1551,6 +1551,20 @@ def api_get_tool_status():
     return jsonify(registry.get_tool_status())
 
 
+@app.route("/api/tools/definitions", methods=["GET"])
+def api_get_tool_definitions():
+    """Return full definitions (name, description, parameters) for all known tools."""
+    registry = get_registry()
+    defs = registry.list_tools()
+    result = {}
+    for d in defs:
+        result[d["name"]] = {
+            "description": d.get("description", ""),
+            "parameters": d.get("parameters", {}),
+        }
+    return jsonify(result)
+
+
 # --- Routes: Knowledge Base ---
 
 def _parse_frontmatter(text: str) -> tuple:

@@ -1095,6 +1095,7 @@ textarea {
     font-family: 'Press Start 2P', monospace;
     transition: all 0.1s;
     min-width: 0;
+    position: relative;
 }
 
 .tool-checkbox:hover {
@@ -1106,6 +1107,48 @@ textarea {
     height: 14px;
     accent-color: var(--mc-diamond);
     flex-shrink: 0;
+}
+
+/* Tool name tooltip */
+.tool-name-text {
+    position: relative;
+    cursor: default;
+    text-decoration: dotted underline 1px var(--mc-text-dim);
+    text-underline-offset: 2px;
+}
+
+.tool-name-text:hover::after {
+    content: attr(data-tooltip);
+    position: absolute;
+    z-index: 9999;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--mc-obsidian);
+    border: 2px solid var(--mc-diamond);
+    color: var(--mc-text);
+    padding: 8px 10px;
+    font-size: 8px;
+    font-family: 'Press Start 2P', monospace;
+    white-space: normal;
+    width: 280px;
+    max-height: 200px;
+    overflow-y: auto;
+    line-height: 1.5;
+    pointer-events: none;
+    box-shadow: 4px 4px 0 #000;
+}
+
+.tool-name-text:hover::before {
+    content: '';
+    position: absolute;
+    z-index: 9999;
+    bottom: calc(100% + 2px);
+    left: 50%;
+    transform: translateX(-50%);
+    border: 5px solid transparent;
+    border-top-color: var(--mc-diamond);
+    pointer-events: none;
 }
 
 @media (max-width: 600px) {
