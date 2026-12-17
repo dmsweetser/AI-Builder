@@ -91,38 +91,38 @@ _RUNAWAY_CHAR_THRESHOLD = 5000
 
 
 # ---------------------------------------------------------------------------
-# Repetition guard: detect when the LLM produces the same response pattern
-# multiple times in a row.  When detected, truncate the response, warn the
-# LLM with a repetition alert, and let the engine continue on the next loop.
+# Repetition guard: detect when a SINGLE LLM response contains repeated
+# sentences or phrases (e.g. the same sentence repeated many times).
+# When detected, truncate the response and warn the LLM so it can self-correct.
 # ---------------------------------------------------------------------------
-_REPETITION_WINDOW = 3       # look back N prior tool-call responses
-_REPETITION_SIMILARITY_PCT = 60  # similarity threshold (chars in common / total chars)
+_SENTENCE_REPETITION_THRESHOLD = 3  # same sentence seen this many times → trigger
+_SENTENCE_MIN_LENGTH = 30           # ignore sentences shorter than this (noise)
 
 
-def _is_repetitive(new_response: str, recent_responses: List[str]) -> bool:
-    """Return True if *new_response* is similar to any of the last N responses.
+def _is_repetitive(response: str) -> bool:
+    """Return True if *response* contains repeated sentences within itself.
 
-    Uses a simple character-level overlap (longest common subsequence
-    ratio) to avoid false positives from short but different responses.
+    Splits the response into sentences (on '. ', '! ', '? ', or
+    end-of-string), counts occurrences of each normalised sentence,
+    and flags repetition when any sentence appears >= threshold times
+    and is long enough to be meaningful.
     """
-    if not recent_responses:
+    if not response or len(response.strip()) < _SENTENCE_MIN_LENGTH:
         return False
-    new_stripped = new_response.strip()
-    if len(new_stripped) < 20:
-        return False  # too short to be meaningfully repetitive
-    for prev in recent_responses:
-        prev_stripped = prev.strip()
-        if len(prev_stripped) < 20:
+
+    # Split on sentence-ending punctuation followed by whitespace or EOS
+    sentences = re.split(r'(?<=[.!?])\s+', response.strip())
+    if len(sentences) < _SENTENCE_REPETITION_THRESHOLD:
+        return False  # not enough sentences to be repetitious
+
+    # Normalise: lowercase + strip whitespace for comparison
+    seen: Dict[str, int] = {}
+    for s in sentences:
+        norm = s.strip().lower()
+        if len(norm) < _SENTENCE_MIN_LENGTH:
             continue
-        # Character-level Jaccard similarity on n-grams (size 5)
-        def _ngrams(s, n=5):
-            return set(s[i:i+n] for i in range(len(s) - n + 1))
-        a, b = _ngrams(new_stripped), _ngrams(prev_stripped)
-        if not a or not b:
-            continue
-        intersection = len(a & b)
-        union = len(a | b)
-        if union > 0 and (intersection / union) * 100 >= _REPETITION_SIMILARITY_PCT:
+        seen[norm] = seen.get(norm, 0) + 1
+        if seen[norm] >= _SENTENCE_REPETITION_THRESHOLD:
             return True
     return False
 
@@ -1066,10 +1066,6 @@ class AgentEngine:
             terminated_event=terminated,
         )
 
-        # Track recent LLM responses for repetition detection.
-        # Stores the last N tool-call responses (cleaned).
-        self._recent_responses: List[str] = []
-
     def reload_approved_tools(self):
         """Reload project-local tools and rebuild system prompt.
 
@@ -1597,11 +1593,11 @@ class AgentEngine:
                     tool_calls = [tool_calls[0]]  # Only first tool call
 
                     # --- Repetition guard ---
-                    # Check if this response is repetitive compared to recent ones.
-                    # If so, stop, warn the LLM, and let it continue on the next loop.
-                    if _is_repetitive(cleaned, self._recent_responses[-_REPETITION_WINDOW:]):
+                    # Check if this single response contains repeated sentences
+                    # within itself (e.g. same sentence repeated many times).
+                    if _is_repetitive(cleaned):
                         self.logger.warning(
-                            f"Repetitive response detected at step {self.step_count}. "
+                            f"Repetitive content detected at step {self.step_count}. "
                             f"Truncating and sending repetition warning to LLM."
                         )
                         # Record this as a failed LLM response so the step counter advances
@@ -1632,10 +1628,9 @@ class AgentEngine:
                         self.messages.append({
                             "role": "user",
                             "content": (
-                                "⚠ REPETITION DETECTED: Your last response was nearly identical to your previous responses. "
-                                "You appear to be stuck in a loop. "
-                                "Review what you have already done, pick a DIFFERENT action, and respond with a new tool call. "
-                                "Do NOT repeat the same tool call with the same parameters."
+                                "⚠ REPETITION DETECTED: Your last response contained the same sentence repeated multiple times. "
+                                "Stop repeating yourself. "
+                                "Review what you have already done, pick a DIFFERENT action, and respond with a new tool call."
                             ),
                         })
                         continue
@@ -1704,10 +1699,6 @@ class AgentEngine:
                         # If it failed (e.g. KB gate), feed the result back
                         # to the LLM so it can fix the issue.
                         if result_dict.get("success", False):
-                            # Track for repetition detection before concluding
-                            self._recent_responses.append(cleaned)
-                            if len(self._recent_responses) > _REPETITION_WINDOW:
-                                self._recent_responses = self._recent_responses[-_REPETITION_WINDOW:]
                             final_summary = task_summary
                             self.messages.append({
                                 "role": "user",
@@ -1915,11 +1906,6 @@ class AgentEngine:
                         }
 
                     # Feed tool result back to LLM
-                    # Track this response for repetition detection
-                    self._recent_responses.append(cleaned)
-                    # Keep only the last N responses in the window
-                    if len(self._recent_responses) > _REPETITION_WINDOW:
-                        self._recent_responses = self._recent_responses[-_REPETITION_WINDOW:]
                     self.logger.info(
                         f"  Fed tool result for '{tool_name}' back to LLM "
                         f"(msg length: {len(json.dumps(self.messages))} chars)"
