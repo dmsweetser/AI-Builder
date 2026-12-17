@@ -195,19 +195,56 @@ def _model_dir(model_def):
 # Download helpers
 # ---------------------------------------------------------------------------
 
-def _download(url: str, dest: str, label: str = "file"):
-    """Download a file with progress logging."""
+def _download(url: str, dest: str, label: str = "file") -> bool:
+    """Download a file with progress logging and full diagnostics.
+
+    Uses a custom HTTP handler that disables certificate verification
+    (matching the shell scripts' INSECURE_TLS=1 default).
+    """
     import ssl
     import urllib.request
+    import urllib.error
 
-    ctx = ssl._create_unverified_context()
+    ssl_ctx = ssl.create_default_context()
+    ssl_ctx.check_hostname = False
+    ssl_ctx.verify_mode = ssl.CERT_NONE
+
     logger.info(f"Downloading {label} from {url}")
+    logger.info(f"  → {dest}")
     try:
-        urllib.request.urlretrieve(url, dest, reporthook=_report_progress)
-        logger.info(f"Downloaded {label} to {dest}")
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, context=ssl_ctx, timeout=120) as response:
+            total = response.headers.get("Content-Length")
+            total = int(total) if total else 0
+            downloaded = 0
+            with open(dest, "wb") as f:
+                while True:
+                    chunk = response.read(1024 * 1024)  # 1 MB chunks
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    _report_progress(downloaded, len(chunk), total)
+        actual_size = os.path.getsize(dest)
+        logger.info(f"Downloaded {label}: {actual_size / (1024*1024):.1f} MB ({dest})")
         return True
+    except urllib.error.HTTPError as e:
+        logger.error(f"HTTP {e.code} {e.reason} for {label}: {url}")
+        logger.error(f"  Response body (first 500 chars): {e.read(500)}")
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+        return False
+    except urllib.error.URLError as e:
+        logger.error(f"URL error for {label}: {e.reason}")
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+        return False
     except Exception as e:
-        logger.error(f"Download failed for {label}: {e}")
+        logger.error(f"Download failed for {label}: {type(e).__name__}: {e}")
         try:
             os.remove(dest)
         except OSError:
@@ -224,31 +261,53 @@ def _report_progress(block_num, block_size, total_size):
             logger.info(f"  {downloaded // (1024*1024)} MB / {total_size // (1024*1024)} MB ({percent:.0f}%)")
 
 
-def _download_model(model_def: dict):
-    """Download a model's gguf file, mmproj, and optional MTP draft."""
-    _, models_dir = _get_base_dirs()
+def _download_model(model_def: dict) -> bool:
+    """Download a model's gguf file, mmproj, and optional MTP draft.
+
+    Returns True if all required files are present after download.
+    """
     model_dir = _model_dir(model_def)
     os.makedirs(model_dir, exist_ok=True)
+    logger.info(f"Preparing model directory: {model_dir}")
 
+    success = True
+
+    # --- Main model file ---
     file_path = os.path.join(model_dir, model_def["file"])
-    if not os.path.isfile(file_path) or os.path.getsize(file_path) < 10 * 1024 * 1024:
-        _download(model_def["url"], file_path, model_def["display"])
+    if os.path.isfile(file_path) and os.path.getsize(file_path) >= 10 * 1024 * 1024:
+        logger.info(f"Model already present: {model_def['file']} ({os.path.getsize(file_path) / (1024*1024):.1f} MB)")
     else:
-        logger.info(f"Model already present: {model_def['file']}")
+        if os.path.isfile(file_path):
+            logger.warning(f"Model file too small ({os.path.getsize(file_path)} bytes), re-downloading")
+        result = _download(model_def["url"], file_path, model_def["display"])
+        if not result:
+            logger.error(f"Model download failed: {model_def['file']}")
+            success = False
 
+    # --- mmproj ---
     mmproj_path = os.path.join(model_dir, model_def["mmproj"])
-    if not os.path.isfile(mmproj_path) or os.path.getsize(mmproj_path) < 100 * 1024:
-        _download(model_def["mmproj_url"], mmproj_path, "mmproj")
+    if os.path.isfile(mmproj_path) and os.path.getsize(mmproj_path) >= 100 * 1024:
+        logger.info(f"mmproj already present: {model_def['mmproj']} ({os.path.getsize(mmproj_path) / (1024*1024):.1f} MB)")
     else:
-        logger.info(f"mmproj already present: {model_def['mmproj']}")
+        if os.path.isfile(mmproj_path):
+            logger.warning(f"mmproj too small ({os.path.getsize(mmproj_path)} bytes), re-downloading")
+        result = _download(model_def["mmproj_url"], mmproj_path, "mmproj")
+        if not result:
+            logger.error(f"mmproj download failed: {model_def['mmproj']} — running text-only")
 
-    # MTP draft (optional)
+    # --- MTP draft (optional) ---
     if model_def.get("mtp_file"):
         mtp_path = os.path.join(model_dir, model_def["mtp_file"])
-        if not os.path.isfile(mtp_path):
-            _download(model_def["mtp_url"], mtp_path, "MTP draft")
+        if os.path.isfile(mtp_path) and os.path.getsize(mtp_path) >= 100 * 1024:
+            logger.info(f"MTP draft already present: {model_def['mtp_file']} ({os.path.getsize(mtp_path) / (1024*1024):.1f} MB)")
         else:
-            logger.info(f"MTP draft already present: {model_def['mtp_file']}")
+            if os.path.isfile(mtp_path):
+                logger.warning(f"MTP draft too small, re-downloading")
+            result = _download(model_def["mtp_url"], mtp_path, "MTP draft")
+            if not result:
+                logger.error(f"MTP draft download failed: {model_def['mtp_file']} — continuing without MTP")
+
+    return success
 
 
 # ---------------------------------------------------------------------------
@@ -599,36 +658,94 @@ class LocalLLMServer:
             if self._status in ("starting", "stopping"):
                 return {"status": "error", "message": f"Server is {self._status}."}
 
+        logger.info(f"=== Starting LocalLLMServer for model_key={model_key} ===")
+        logger.info(f"Platform: {platform.system()} {platform.machine()}")
+        logger.info(f"Python: {sys.version}")
+
         # Find model definition
         model_def = _find_model(model_key)
         if not model_def:
+            logger.error(f"Unknown model: {model_key}")
             return {"status": "error", "message": f"Unknown model: {model_key}"}
+
+        logger.info(f"Model: {model_def['display']} ({model_def['size']})")
+        logger.info(f"  context={model_def['context']} cache_k={model_def['cache_k']} cache_v={model_def['cache_v']}")
+        logger.info(f"  batch={model_def['batch_size']} ubatch={model_def['ubatch_size']} temp={model_def['temp']} top_p={model_def['top_p']} top_k={model_def['top_k']}")
+        logger.info(f"  mtp_file={model_def.get('mtp_file', 'None')}")
 
         with self._lock:
             self._model_def = model_def
             self._status = "starting"
 
+        # GPU backend info
+        gpu_backend = _is_gpu_backend()
+        logger.info(f"GPU backend: {gpu_backend}")
+        os_name, arch = _os_and_arch()
+        if os_name == "darwin":
+            logger.info(f"  macOS {arch} → Metal (GPU)")
+        elif os_name == "linux":
+            has_cuda = _detect_cuda()
+            cuda_ver = _detect_cuda_version()
+            logger.info(f"  Linux {arch} CUDA={has_cuda} CUDA_ver={cuda_ver}")
+        elif os_name == "windows":
+            has_cuda = _detect_cuda()
+            logger.info(f"  Windows CUDA={has_cuda}")
+
+        # llama.cpp binary check
+        server_bin = _server_binary_path()
+        logger.info(f"llama-server binary: {server_bin or 'NOT FOUND'}")
+        if server_bin and os.path.isfile(server_bin):
+            logger.info(f"  binary size: {os.path.getsize(server_bin) / (1024*1024):.1f} MB")
+            logger.info(f"  executable: {os.access(server_bin, os.X_OK)}")
+
         # Install llama.cpp if needed
-        if not _server_binary_path():
+        if not server_bin:
             logger.info("Installing llama.cpp...")
+            archive_url, cudart_url = _llamacpp_download_url()
+            logger.info(f"  Will download: {archive_url}")
             if not _install_llamacpp():
                 with self._lock:
                     self._status = "error"
                 return {"status": "error", "message": "Failed to install llama.cpp."}
+            server_bin = _server_binary_path()
+            logger.info(f"After install, binary: {server_bin}")
+            if not server_bin:
+                with self._lock:
+                    self._status = "error"
+                return {"status": "error", "message": "llama-server binary not found after installation."}
 
         # Download model
         with self._lock:
             self._status = "starting"
         logger.info(f"Ensuring model {model_def['display']} is downloaded...")
-        if not _download_model(model_def):
+        model_dir = _model_dir(model_def)
+        logger.info(f"Model directory: {model_dir}")
+        model_file = os.path.join(model_dir, model_def["file"])
+        logger.info(f"Expected model file: {model_file}")
+        if os.path.exists(model_file):
+            logger.info(f"  exists: True, size: {os.path.getsize(model_file) / (1024*1024):.1f} MB")
+        else:
+            logger.info(f"  exists: False")
+
+        download_ok = _download_model(model_def)
+        if not download_ok:
             with self._lock:
                 self._status = "error"
             return {"status": "error", "message": f"Failed to download model: {model_def['display']}"}
 
+        # Verify model file exists after download
+        if not os.path.isfile(model_file):
+            logger.error(f"Model file missing after download: {model_file}")
+            with self._lock:
+                self._status = "error"
+            return {"status": "error", "message": f"Model file missing after download: {model_file}"}
+        logger.info(f"Model file verified: {model_file} ({os.path.getsize(model_file) / (1024*1024):.1f} MB)")
+
         # Build command with per-model, per-backend, per-platform args
         args = _build_server_args(model_def)
-        gpu_label = "CUDA/Metal" if _is_gpu_backend() else "CPU"
-        logger.info(f"Server args (backend={gpu_label}): {' '.join(args[:3])} ...")
+        gpu_label = "CUDA/Metal" if gpu_backend else "CPU"
+        logger.info(f"Server command ({gpu_label} backend):")
+        logger.info(f"  {' '.join(args)}")
 
         # Check port availability
         port = UNIFIED_PORT
@@ -646,6 +763,7 @@ class LocalLLMServer:
         log_dir = os.path.join(get_exe_dir(), "aib_instance", "llm_server_logs")
         os.makedirs(log_dir, exist_ok=True)
         log_path = os.path.join(log_dir, "server.log")
+        logger.info(f"Log file: {log_path}")
 
         try:
             self._process = subprocess.Popen(
@@ -655,6 +773,7 @@ class LocalLLMServer:
                 text=True,
                 bufsize=1,
             )
+            logger.info(f"Process started: PID={self._process.pid}")
         except Exception as e:
             with self._lock:
                 self._status = "error"
