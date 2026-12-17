@@ -712,7 +712,7 @@ CRITICAL: You MUST take at least one tool call before using task_completed. You 
 - ALWAYS use read_file before edit_file. edit_file now uses line-number ranges — read files to see line numbers, then specify which lines to replace.
 - edit_file takes flat parameters: path, line_start (int), line_end (int), content (string).
 - read_file is your default file reader — it includes size info (chars, lines, bytes) in its summary. If the file is large, its content may be truncated but the summary tells you the full size.
-- When a file is critical to understanding the task and its size (from read_file's summary) is under ~20000 characters, prefer read_full_file to get the complete content in one call rather than risking truncated output with read_file.
+- When a file is critical to understanding the task, prefer read_full_file to get the complete content in one call rather than risking truncated output with read_file.
 - Use read_full_file when you need the complete file to make informed editing decisions — for example, when you need to see the full structure of a config file, a small module, or a file where context from the end is needed to edit the beginning correctly.
 - ALWAYS include ALL required parameters for every tool call. Missing parameters will cause errors.
 - ALWAYS use check_syntax after editing to verify correctness.
@@ -747,7 +747,7 @@ FILE READING (CRITICAL - READ CAREFULLY):
 - `read_file` is the DEFAULT — use it first for every file. It may truncate content at 10000 chars,
   but its summary always tells you the total size (chars, lines, bytes).
 - `read_full_file` bypasses ALL truncation and returns the ENTIRE file.
-  When a file is under ~20000 characters and is critical to your task,
+  When a file is critical to your task,
   use read_full_file to get the complete content in one call. This is more
   efficient than read_file (which may truncate) and prevents you from missing
   important details. Use read_full_file for small config files, small modules,
