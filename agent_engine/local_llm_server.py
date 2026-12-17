@@ -386,12 +386,13 @@ def _is_gpu_backend():
 
     - macOS arm64 → Metal (always True)
     - Linux/Windows with CUDA GPU → CUDA
-    - Otherwise → CPU
+    - macOS x86_64 or CPU-only Linux/Windows → CPU
     """
     os_name, arch = _os_and_arch()
     if os_name == "darwin" and arch == "arm64":
         return True
-    if _detect_cuda():
+    # CUDA is only valid on Linux or Windows, not macOS
+    if os_name in ("linux", "windows") and _detect_cuda():
         return True
     return False
 
