@@ -1598,6 +1598,9 @@ class AgentEngine:
                             "content": f"[TOOL_RESULT]\n{json.dumps(step_entry['result'], indent=2)}\n[TOOL_RESULT]",
                         })
                         self.step_history.append(step_entry)
+                        # Sync step_history to the job state repo so tools like
+                        # task_completed can check prior KB tool calls.
+                        self._job_state_repo.append_step(self.job_id, step_entry)
                         # Persist the step to disk
                         self._persist_step(self.step_count, step_entry)
                         if self._step_callback:
@@ -1734,6 +1737,8 @@ class AgentEngine:
                         # (the normal path appends at line ~1727, but create_tool
                         # returns early, so we must do it here to avoid losing it)
                         self.step_history.append(step_entry)
+                        # Sync to repo for task_completed KB check
+                        self._job_state_repo.append_step(self.job_id, step_entry)
                         # Persist the step to disk
                         self._persist_step(self.step_count, step_entry)
                         if self._step_callback:
@@ -1784,6 +1789,8 @@ class AgentEngine:
                         question = params.get("question", "Please provide input:")
                         # Append the step entry to history BEFORE returning
                         self.step_history.append(step_entry)
+                        # Sync to repo for task_completed KB check
+                        self._job_state_repo.append_step(self.job_id, step_entry)
                         # Persist the step to disk
                         self._persist_step(self.step_count, step_entry)
                         if self._step_callback:
@@ -1871,6 +1878,9 @@ class AgentEngine:
 
                     # Log the step
                     self.step_history.append(step_entry)
+                    # Sync step_history to the job state repo so tools like
+                    # task_completed can check prior KB tool calls.
+                    self._job_state_repo.append_step(self.job_id, step_entry)
                     # Persist the step to disk
                     self._persist_step(self.step_count, step_entry)
                     if self._step_callback:

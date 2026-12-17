@@ -336,6 +336,7 @@ class LocalLLMServer:
         self._thread: Optional[threading.Thread] = None
         self._stdout_thread: Optional[threading.Thread] = None
         self._stderr_thread: Optional[threading.Thread] = None
+        self._port = UNIFIED_PORT
 
     @property
     def status(self) -> str:
@@ -348,6 +349,11 @@ class LocalLLMServer:
             if self._model_def:
                 return self._model_def["display"]
             return None
+
+    @property
+    def port(self) -> int:
+        with self._lock:
+            return self._port
 
     def start(self, model_key: str) -> dict:
         """Start the server with the given model key.
@@ -436,9 +442,10 @@ class LocalLLMServer:
 
         with self._lock:
             self._status = "running"
+            self._port = port
 
         logger.info(f"Local LLM server started on port {port} with {model_def['display']}")
-        return {"status": "running", "message": f"Server started with {model_def['display']} on port {port}"}
+        return {"status": "started", "message": f"Server started with {model_def['display']} on port {port}"}
 
     def stop(self) -> dict:
         """Stop the running server."""

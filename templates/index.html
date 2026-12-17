@@ -249,24 +249,24 @@
                             </select>
                         </div>
                         <div class="setting-row">
-                            <div id="llm-server-controls" style="display:flex;gap:8px;align-items:center;">
+                            <div id="llm-server-controls" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                                 <button type="button" class="btn btn-primary" id="btn-llm-start" onclick="startLocalLLM()">START</button>
                                 <button type="button" class="btn btn-danger" id="btn-llm-stop" onclick="stopLocalLLM()" style="display:none;">STOP</button>
-                                <button type="button" class="btn btn-secondary" id="btn-llm-log" onclick="openLLMLog()" style="display:none;">SHOW LOG</button>
                                 <span id="llm-server-status" style="margin-left:12px;color:var(--text-muted);font-size:12px;">Not started</span>
                             </div>
                         </div>
+                        <!-- Inline LLM Server Log Panel -->
+                        <div class="setting-row full-width" id="llm-log-panel" style="display:none;margin-top:8px;">
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                                <span style="font-size:11px;font-weight:bold;color:var(--text-muted);">LLM SERVER LOG</span>
+                                <span id="llm-log-controls" style="display:none;">
+                                    <button type="button" class="btn btn-xs btn-secondary" onclick="downloadLLMLog()" style="font-size:10px;padding:2px 6px;">DOWNLOAD</button>
+                                </span>
+                            </div>
+                            <div id="llm-log-content" style="background:#111;padding:12px;font-family:monospace;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all;max-height:300px;overflow-y:auto;border-radius:6px;border:1px solid var(--border);color:var(--text);"></div>
+                        </div>
                     </div>
                 </form>
-            </div>
-
-            <!-- LLM Server Log Modal -->
-            <div id="llm-log-modal" class="modal" role="dialog" style="display:none;">
-                <div class="modal-content" style="max-width:800px;height:70vh;display:flex;flex-direction:column;">
-                    <h3>LLM Server Log</h3>
-                    <div id="llm-log-content" style="flex:1;overflow-y:auto;background:var(--muted);padding:12px;font-family:monospace;font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-all;"></div>
-                    <button class="btn btn-secondary" onclick="closeLLMLog()" style="margin-top:8px;">CLOSE</button>
-                </div>
             </div>
 
             <!-- Knowledge Base Panel -->

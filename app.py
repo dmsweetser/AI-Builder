@@ -1899,10 +1899,15 @@ def api_llm_server_status():
     """Return the current server status."""
     from agent_engine.local_llm_server import get_server
     srv = get_server()
-    return jsonify({
+    result = {
         "status": srv.status,
         "model": srv.model,
-    })
+    }
+    if srv.status == "running":
+        result["port"] = srv.port
+    if srv.status == "error":
+        result["error"] = "Server encountered an error"
+    return jsonify(result)
 
 
 @app.route("/api/llm-server/start", methods=["POST"])

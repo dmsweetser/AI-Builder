@@ -779,36 +779,84 @@ function updateLocalLLMUI() {
         .then(function(data) {
             var startBtn = document.getElementById('btn-llm-start');
             var stopBtn = document.getElementById('btn-llm-stop');
-            var logBtn = document.getElementById('btn-llm-log');
             var statusEl = document.getElementById('llm-server-status');
             var modelSel = document.getElementById('set-local-llm-model');
             var endpointUrl = document.getElementById('set-custom-endpoint-url');
             var apiKey = document.getElementById('set-custom-api-key');
             var modelName = document.getElementById('set-custom-model-name');
+            var logPanel = document.getElementById('llm-log-panel');
+            var logControls = document.getElementById('llm-log-controls');
 
             if (data.status === 'running') {
                 if (startBtn) startBtn.style.display = 'none';
                 if (stopBtn) stopBtn.style.display = 'inline-block';
-                if (logBtn) logBtn.style.display = 'inline-block';
                 if (statusEl) statusEl.textContent = 'Running: ' + (data.model || '');
+                if (statusEl) statusEl.style.color = '#4ade80';
                 if (modelSel) modelSel.disabled = true;
                 if (endpointUrl) { endpointUrl.disabled = true; endpointUrl.style.opacity = '0.4'; }
                 if (apiKey) { apiKey.disabled = true; apiKey.style.opacity = '0.4'; }
                 if (modelName) { modelName.disabled = true; modelName.style.opacity = '0.4'; }
-            } else {
-                if (startBtn) startBtn.style.display = 'inline-block';
+                // Show inline log panel, start polling
+                if (logPanel) logPanel.style.display = 'block';
+                if (logControls) logControls.style.display = 'inline-block';
+                if (!_llmLogInterval) startLLMLogPolling();
+            } else if (data.status === 'starting') {
+                if (startBtn) { startBtn.style.display = 'inline-block'; startBtn.textContent = 'STARTING...'; startBtn.disabled = true; }
                 if (stopBtn) stopBtn.style.display = 'none';
-                if (logBtn) logBtn.style.display = 'none';
-                if (statusEl) statusEl.textContent = 'Not started';
+                if (statusEl) statusEl.textContent = 'Starting...';
+                if (statusEl) statusEl.style.color = '#f59e0b';
+                if (modelSel) modelSel.disabled = true;
+                if (endpointUrl) { endpointUrl.disabled = true; endpointUrl.style.opacity = '0.4'; }
+                if (apiKey) { apiKey.disabled = true; apiKey.style.opacity = '0.4'; }
+                if (modelName) { modelName.disabled = true; modelName.style.opacity = '0.4'; }
+                // Show inline log panel during startup
+                if (logPanel) logPanel.style.display = 'block';
+                if (logControls) logControls.style.display = 'inline-block';
+                if (!_llmLogInterval) startLLMLogPolling();
+            } else {
+                if (startBtn) { startBtn.style.display = 'inline-block'; startBtn.textContent = 'START'; startBtn.disabled = false; }
+                if (stopBtn) stopBtn.style.display = 'none';
+                if (statusEl) { statusEl.textContent = 'Not started'; statusEl.style.color = 'var(--text-muted)'; }
                 if (modelSel) modelSel.disabled = false;
                 if (endpointUrl) { endpointUrl.disabled = false; endpointUrl.style.opacity = '1'; }
                 if (apiKey) { apiKey.disabled = false; apiKey.style.opacity = '1'; }
                 if (modelName) { modelName.disabled = false; modelName.style.opacity = '1'; }
+                if (logPanel) logPanel.style.display = 'none';
+                if (logControls) logControls.style.display = 'none';
+                if (_llmLogInterval) { clearInterval(_llmLogInterval); _llmLogInterval = null; }
             }
         })
         .catch(function(err) {
             console.error('Failed to load LLM server status:', err);
+            var statusEl = document.getElementById('llm-server-status');
+            if (statusEl) { statusEl.textContent = 'Error checking status'; statusEl.style.color = '#ef4444'; }
         });
+}
+
+// Poll the log endpoint and append to the inline log panel
+var _llmLogInterval = null;
+var _llmLogLastLines = [];
+
+function startLLMLogPolling() {
+    if (_llmLogInterval) clearInterval(_llmLogInterval);
+    _llmLogInterval = setInterval(function() {
+        fetch('/api/llm-server/log')
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+                var content = document.getElementById('llm-log-content');
+                if (!content) return;
+                if (data.lines && data.lines.length > 0) {
+                    var fullText = data.lines.join('\n');
+                    if (content.textContent !== fullText) {
+                        content.textContent = fullText;
+                        content.scrollTop = content.scrollHeight;
+                    }
+                }
+            })
+            .catch(function(err) {
+                console.error('Failed to fetch LLM log:', err);
+            });
+    }, 1500);
 }
 
 function startLocalLLM() {
@@ -819,6 +867,15 @@ function startLocalLLM() {
         return;
     }
 
+    var startBtn = document.getElementById('btn-llm-start');
+    var statusEl = document.getElementById('llm-server-status');
+    var logPanel = document.getElementById('llm-log-panel');
+    var logContent = document.getElementById('llm-log-content');
+
+    // Show inline log panel immediately
+    if (logPanel) logPanel.style.display = 'block';
+    if (logContent) { logContent.textContent = '[INIT] Starting local LLM server...\n'; }
+
     fetch('/api/llm-server/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -827,14 +884,47 @@ function startLocalLLM() {
     .then(function(r) { return r.json(); })
     .then(function(data) {
         if (data.status === 'started') {
+            if (startBtn) { startBtn.textContent = 'STARTING...'; startBtn.disabled = true; }
+            if (statusEl) { statusEl.textContent = 'Starting...'; statusEl.style.color = '#f59e0b'; }
+            if (logContent) logContent.textContent += '[INIT] Server accepted start request — model is downloading/loading...\n';
             showNotification('Local LLM server starting...', 'success');
-            updateLocalLLMUI();
+            // Poll status until running
+            var attempts = 0;
+            var pollStatus = setInterval(function() {
+                attempts++;
+                fetch('/api/llm-server/status')
+                    .then(function(r) { return r.json(); })
+                    .then(function(sdata) {
+                        if (sdata.status === 'running') {
+                            clearInterval(pollStatus);
+                            updateLocalLLMUI();
+                            if (logContent) logContent.textContent += '[READY] Server is now running on port ' + (sdata.port || 8090) + '\n';
+                            showNotification('LLM server is running!', 'success');
+                        } else if (sdata.status === 'error') {
+                            clearInterval(pollStatus);
+                            if (startBtn) { startBtn.textContent = 'START'; startBtn.disabled = false; }
+                            if (statusEl) { statusEl.textContent = 'Error — check log'; statusEl.style.color = '#ef4444'; }
+                            if (logContent) logContent.textContent += '[ERROR] ' + (sdata.error || 'Unknown error') + '\n';
+                            showNotification('Server failed to start: ' + (sdata.error || 'Unknown error'), 'error');
+                        } else if (attempts > 240) {
+                            // 240 * 1s = 4 min timeout for very large models
+                            clearInterval(pollStatus);
+                            if (startBtn) { startBtn.textContent = 'START'; startBtn.disabled = false; }
+                            if (statusEl) { statusEl.textContent = 'Still starting...'; statusEl.style.color = '#f59e0b'; }
+                        }
+                    })
+                    .catch(function() {
+                        clearInterval(pollStatus);
+                    });
+            }, 1000);
         } else {
             showNotification('Failed to start: ' + (data.error || 'Unknown error'), 'error');
+            if (logContent) logContent.textContent += '[ERROR] ' + (data.error || 'Unknown error') + '\n';
         }
     })
     .catch(function(err) {
         showNotification('Failed to start: ' + err.message, 'error');
+        if (logContent) logContent.textContent += '[ERROR] ' + err.message + '\n';
     });
 }
 
@@ -850,36 +940,19 @@ function stopLocalLLM() {
         });
 }
 
-var _llmLogInterval = null;
-
-function openLLMLog() {
-    var modal = document.getElementById('llm-log-modal');
-    if (!modal) return;
-    modal.style.display = 'flex';
-    var content = document.getElementById('llm-log-content');
-    if (content) content.innerHTML = '';
-
-    // Poll for new log lines
-    if (_llmLogInterval) clearInterval(_llmLogInterval);
-    _llmLogInterval = setInterval(function() {
-        fetch('/api/llm-server/log')
-            .then(function(r) { return r.json(); })
-            .then(function(data) {
-                if (content && data.lines && data.lines.length > 0) {
-                    content.innerHTML = data.lines.join('\n');
-                    content.scrollTop = content.scrollHeight;
-                }
-            })
-            .catch(function(err) {
-                console.error('Failed to fetch LLM log:', err);
-            });
-    }, 1000);
-}
-
-function closeLLMLog() {
-    var modal = document.getElementById('llm-log-modal');
-    if (modal) modal.style.display = 'none';
-    if (_llmLogInterval) { clearInterval(_llmLogInterval); _llmLogInterval = null; }
+function downloadLLMLog() {
+    fetch('/api/llm-server/log')
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            var blob = new Blob([data.lines ? data.lines.join('\n') : ''], { type: 'text/plain' });
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement('a');
+            a.href = url;
+            a.download = 'llm-server-' + new Date().toISOString().slice(0,10) + '.log';
+            a.click();
+            URL.revokeObjectURL(url);
+        })
+        .catch(function(err) { console.error('Failed to download log:', err); });
 }
 
 function saveSettings() {
