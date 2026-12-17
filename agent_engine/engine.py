@@ -1583,13 +1583,14 @@ class AgentEngine:
                             step_entry = self._build_tool_result_entry(
                                 "task_completed", tool_calls[0][1], result, rationale
                             )
-                            result_dict = step_entry["result"]
                         except Exception as e:
                             step_entry = self._build_tool_result_entry(
                                 "task_completed", tool_calls[0][1], None, rationale
                             )
                             step_entry["result"]["error"] = str(e)
                             self.logger.error(f"task_completed execution error: {e}")
+
+                        result_dict = step_entry["result"]
 
                         # Append tool result to messages for history
                         self.messages.append({
@@ -1611,15 +1612,32 @@ class AgentEngine:
                             except Exception:
                                 pass
 
-                        # CONCLUDE THE RUN - task_completed is the final action
-                        final_summary = task_summary
-                        self.messages.append({
-                            "role": "user",
-                            "content": f"[COMPLETION]\n{final_summary}",
-                        })
-                        self.logger.info(f"Agent completed via task_completed: {final_summary}")
-                        self._update_status("completed", summary=final_summary)
-                        break
+                        # CONCLUDE THE RUN only if task_completed succeeded.
+                        # If it failed (e.g. KB gate), feed the result back
+                        # to the LLM so it can fix the issue.
+                        if result_dict.get("success", False):
+                            final_summary = task_summary
+                            self.messages.append({
+                                "role": "user",
+                                "content": f"[COMPLETION]\n{final_summary}",
+                            })
+                            self.logger.info(f"Agent completed via task_completed: {final_summary}")
+                            self._update_status("completed", summary=final_summary)
+                            break
+                        else:
+                            # task_completed was rejected — let the LLM handle it.
+                            self.logger.info(
+                                f"task_completed rejected (success=false): "
+                                f"{result_dict.get('error', result_dict.get('content', ''))}"
+                            )
+                            self.messages.append({
+                                "role": "user",
+                                "content": (
+                                    "Your task_completed call was rejected. "
+                                    "Review the result above and take the next appropriate action."
+                                ),
+                            })
+                            # Continue the loop — do NOT break
 
                     # Not task_completed - process as regular tool call
                     # Append cleaned response (may be empty or just text)

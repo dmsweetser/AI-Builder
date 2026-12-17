@@ -926,10 +926,26 @@ def _mock_tool_execute(engine, tool_name, result_fn):
 
 
 class TestTaskCompletedConclusion(unittest.TestCase):
+    def _prepopulate_kb_call(self, engine):
+        """Pre-populate the job state repo with a kb_write call so
+        task_completed's KB gate passes."""
+        from agent_engine import get_job_state_repo
+        repo = get_job_state_repo()
+        raw = repo.get_raw(engine.job_id)
+        if raw:
+            raw.step_history.append({
+                "step": 1,
+                "tool": "kb_write",
+                "params": {"title": "Test", "type": "fact", "domain": "test"},
+                "timestamp": time.time(),
+                "result": {"success": True, "content": "OK"},
+            })
+
     def test_task_completed_breaks_loop(self):
         tmpdir = tempfile.mkdtemp()
         try:
             engine = _make_engine(tmpdir)
+            self._prepopulate_kb_call(engine)
             mock_llm = MagicMock()
             mock_llm.call.return_value = {
                 "content": _json_response("task_completed", {"summary": "Done"}),
@@ -949,6 +965,7 @@ class TestTaskCompletedConclusion(unittest.TestCase):
         tmpdir = tempfile.mkdtemp()
         try:
             engine = _make_engine(tmpdir)
+            self._prepopulate_kb_call(engine)
             mock_llm = MagicMock()
             mock_llm.call.return_value = {
                 "content": _json_response("task_completed", {"summary": "Done"}, rationale="I verified all changes"),
@@ -963,6 +980,107 @@ class TestTaskCompletedConclusion(unittest.TestCase):
             self.assertTrue(len(tc_steps) > 0)
             self.assertIn("rationale", tc_steps[0])
             self.assertIn("verified all changes", tc_steps[0]["rationale"].lower())
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+class TestTaskCompletedKBGate(unittest.TestCase):
+    """Tests for the KB gating feature of task_completed."""
+
+    def _prepopulate_kb_call(self, engine, tool_name="kb_write"):
+        """Pre-populate the job state repo with a KB tool call."""
+        from agent_engine import get_job_state_repo
+        repo = get_job_state_repo()
+        raw = repo.get_raw(engine.job_id)
+        if raw:
+            raw.step_history.append({
+                "step": 1,
+                "tool": tool_name,
+                "params": {"title": "Test", "type": "fact", "domain": "test"},
+                "timestamp": time.time(),
+                "result": {"success": True, "content": "OK"},
+            })
+
+    def test_task_completed_blocked_without_kb_call(self):
+        """task_completed should fail if no kb_write/kb_update was called."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            engine = _make_engine(tmpdir)
+            # Use a unique job_id to avoid leaking state from other tests
+            engine.job_id = f"kb_gate_test_{int(time.time()*1000)}_{os.getpid()}"
+            # Create a fresh repo entry for this job with empty step_history
+            from agent_engine import get_job_state_repo
+            repo = get_job_state_repo()
+            repo.create(job_id=engine.job_id, project_id="", output_dir=tmpdir)
+            mock_llm = MagicMock()
+            mock_llm.call.return_value = {
+                "content": _json_response("task_completed", {"summary": "Done"}),
+                "raw_request": "", "raw_response": "",
+            }
+            engine.llm = mock_llm
+            # Pass job_id to the tool so the KB gate can check it
+            _mock_tool_execute(engine, "task_completed",
+                lambda p: TaskCompletedTool(tmpdir, job_id=engine.job_id).execute(p))
+            with patch('agent_engine.engine._estimate_tokens', return_value=10):
+                result = engine.run()
+            # Should NOT complete — KB gate blocks it
+            self.assertNotEqual(result["status"], "completed")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_task_completed_succeeds_with_kb_write(self):
+        """task_completed should succeed when kb_write was called."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            engine = _make_engine(tmpdir)
+            self._prepopulate_kb_call(engine)
+            mock_llm = MagicMock()
+            mock_llm.call.return_value = {
+                "content": _json_response("task_completed", {"summary": "Done"}),
+                "raw_request": "", "raw_response": "",
+            }
+            engine.llm = mock_llm
+            _mock_tool_execute(engine, "task_completed",
+                lambda p: TaskCompletedTool(tmpdir).execute(p))
+            with patch('agent_engine.engine._estimate_tokens', return_value=10):
+                result = engine.run()
+            self.assertEqual(result["status"], "completed")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_task_completed_succeeds_with_kb_update(self):
+        """task_completed should succeed when kb_update was called."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            engine = _make_engine(tmpdir)
+            self._prepopulate_kb_call(engine, tool_name="kb_update")
+            mock_llm = MagicMock()
+            mock_llm.call.return_value = {
+                "content": _json_response("task_completed", {"summary": "Done"}),
+                "raw_request": "", "raw_response": "",
+            }
+            engine.llm = mock_llm
+            _mock_tool_execute(engine, "task_completed",
+                lambda p: TaskCompletedTool(tmpdir).execute(p))
+            with patch('agent_engine.engine._estimate_tokens', return_value=10):
+                result = engine.run()
+            self.assertEqual(result["status"], "completed")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_task_completed_result_contains_helpful_error(self):
+        """When blocked, the result should contain a helpful error message."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            job_id = "test_job_no_kb_gate"
+            from agent_engine import get_job_state_repo
+            repo = get_job_state_repo()
+            repo.create(job_id=job_id, project_id="", output_dir=tmpdir)
+            tool = TaskCompletedTool(tmpdir, job_id=job_id)
+            r = tool.execute({"summary": "Done"})
+            self.assertFalse(r.success)
+            self.assertIn("kb_write", r.error.lower() or r.error)
+            self.assertIn("kb_update", r.error.lower() or r.error)
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
