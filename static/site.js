@@ -106,6 +106,7 @@ function showTab(tabName) {
     });
     if (tabName === 'settings') loadSettingsUI();
     if (tabName === 'chat') loadChats();
+    if (tabName === 'settings') updateLocalLLMUI();
 }
 
 // === Project Form Toggle ===
@@ -747,6 +748,138 @@ function loadSettingsUI() {
     set('set-dotnet-cli', settings.dotnet_cli_path || '');
     set('set-shared-tools-dir', settings.shared_tools_dir || '');
     set('set-shared-kb-path', settings.shared_kb_path || '');
+
+    // Load local LLM model options
+    loadLocalLLMModels();
+    updateLocalLLMUI();
+}
+
+function loadLocalLLMModels() {
+    fetch('/api/llm-server/models')
+        .then(function(r) { return r.json(); })
+        .then(function(models) {
+            var sel = document.getElementById('set-local-llm-model');
+            if (!sel) return;
+            sel.innerHTML = '<option value="">Select a model…</option>';
+            models.forEach(function(m) {
+                var opt = document.createElement('option');
+                opt.value = m.key;
+                opt.textContent = m.name + ' (' + (m.size || 'unknown size') + ')';
+                sel.appendChild(opt);
+            });
+        })
+        .catch(function(err) {
+            console.error('Failed to load LLM models:', err);
+        });
+}
+
+function updateLocalLLMUI() {
+    fetch('/api/llm-server/status')
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            var startBtn = document.getElementById('btn-llm-start');
+            var stopBtn = document.getElementById('btn-llm-stop');
+            var logBtn = document.getElementById('btn-llm-log');
+            var statusEl = document.getElementById('llm-server-status');
+            var modelSel = document.getElementById('set-local-llm-model');
+            var endpointUrl = document.getElementById('set-custom-endpoint-url');
+            var apiKey = document.getElementById('set-custom-api-key');
+            var modelName = document.getElementById('set-custom-model-name');
+
+            if (data.status === 'running') {
+                if (startBtn) startBtn.style.display = 'none';
+                if (stopBtn) stopBtn.style.display = 'inline-block';
+                if (logBtn) logBtn.style.display = 'inline-block';
+                if (statusEl) statusEl.textContent = 'Running: ' + (data.model || '');
+                if (modelSel) modelSel.disabled = true;
+                if (endpointUrl) { endpointUrl.disabled = true; endpointUrl.style.opacity = '0.4'; }
+                if (apiKey) { apiKey.disabled = true; apiKey.style.opacity = '0.4'; }
+                if (modelName) { modelName.disabled = true; modelName.style.opacity = '0.4'; }
+            } else {
+                if (startBtn) startBtn.style.display = 'inline-block';
+                if (stopBtn) stopBtn.style.display = 'none';
+                if (logBtn) logBtn.style.display = 'none';
+                if (statusEl) statusEl.textContent = 'Not started';
+                if (modelSel) modelSel.disabled = false;
+                if (endpointUrl) { endpointUrl.disabled = false; endpointUrl.style.opacity = '1'; }
+                if (apiKey) { apiKey.disabled = false; apiKey.style.opacity = '1'; }
+                if (modelName) { modelName.disabled = false; modelName.style.opacity = '1'; }
+            }
+        })
+        .catch(function(err) {
+            console.error('Failed to load LLM server status:', err);
+        });
+}
+
+function startLocalLLM() {
+    var sel = document.getElementById('set-local-llm-model');
+    var modelKey = sel ? sel.value : '';
+    if (!modelKey) {
+        showNotification('Please select a model first.', 'warning');
+        return;
+    }
+
+    fetch('/api/llm-server/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: modelKey })
+    })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+        if (data.status === 'started') {
+            showNotification('Local LLM server starting...', 'success');
+            updateLocalLLMUI();
+        } else {
+            showNotification('Failed to start: ' + (data.error || 'Unknown error'), 'error');
+        }
+    })
+    .catch(function(err) {
+        showNotification('Failed to start: ' + err.message, 'error');
+    });
+}
+
+function stopLocalLLM() {
+    fetch('/api/llm-server/stop', { method: 'POST' })
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            showNotification('Local LLM server stopped.', 'info');
+            updateLocalLLMUI();
+        })
+        .catch(function(err) {
+            showNotification('Failed to stop: ' + err.message, 'error');
+        });
+}
+
+var _llmLogInterval = null;
+
+function openLLMLog() {
+    var modal = document.getElementById('llm-log-modal');
+    if (!modal) return;
+    modal.style.display = 'flex';
+    var content = document.getElementById('llm-log-content');
+    if (content) content.innerHTML = '';
+
+    // Poll for new log lines
+    if (_llmLogInterval) clearInterval(_llmLogInterval);
+    _llmLogInterval = setInterval(function() {
+        fetch('/api/llm-server/log')
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+                if (content && data.lines && data.lines.length > 0) {
+                    content.innerHTML = data.lines.join('\n');
+                    content.scrollTop = content.scrollHeight;
+                }
+            })
+            .catch(function(err) {
+                console.error('Failed to fetch LLM log:', err);
+            });
+    }, 1000);
+}
+
+function closeLLMLog() {
+    var modal = document.getElementById('llm-log-modal');
+    if (modal) modal.style.display = 'none';
+    if (_llmLogInterval) { clearInterval(_llmLogInterval); _llmLogInterval = null; }
 }
 
 function saveSettings() {

@@ -27,10 +27,13 @@ import os
 import re
 import json
 import logging
+import zipfile
+import time as _time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from agent_engine.tools.base import BaseTool, ToolResult
+from agent_engine._paths import get_exe_dir
 
 
 # --- KB storage helpers ---
@@ -40,26 +43,28 @@ def _get_kb_base_path():
 
     If a shared_kb_path is configured in settings, use that as the
     root for all KB data (enabling shared knowledge across projects).
-    Otherwise, KB data is stored per-project under <project_root>/kb/.
+    Otherwise, KB data is stored at the instance level under
+    <exe_dir>/aib_instance/kb/ so it is shared across all projects.
     """
     from agent_engine.config import get_global_settings
+    from agent_engine._paths import get_exe_dir
     settings = get_global_settings()
     shared_path = settings.get('shared_kb_path', '')
     if shared_path:
         return shared_path
-    return None
+    # Default: instance-level KB directory
+    return os.path.join(get_exe_dir(), "aib_instance", "kb")
 
 
 def _kb_dir(root_dir: str) -> str:
     """Return the KB directory path.
 
     When a shared_kb_path is configured, all domains live under it
-    regardless of project root. Otherwise: <project_root>/kb/.
+    regardless of project root. Otherwise: <exe_dir>/aib_instance/kb/.
     """
     base = _get_kb_base_path()
-    if base:
-        return os.path.join(base)
-    return os.path.join(root_dir, "kb")
+    # base is always a valid path now (never None)
+    return base
 
 
 def _domain_dir(root_dir: str, domain: str) -> str:
@@ -70,6 +75,54 @@ def _domain_dir(root_dir: str, domain: str) -> str:
 def _entry_path(root_dir: str, domain: str, slug: str) -> str:
     """Return the full path for an entry file."""
     return os.path.join(_domain_dir(root_dir, domain), f"{slug}.md")
+
+
+def _persist_step_history_as_artifact(domain: str) -> str:
+    """Archive the current step history as a zip artifact.
+
+    Reads steps.jsonl from the active output directory (the last project's
+    output_dir under aib_instance/<pid>/output/), zips it with a timestamp,
+    and saves it under aib_instance/kb_artifacts/.
+
+    Returns the artifact file path, or empty string on failure.
+    """
+    try:
+        exe_dir = get_exe_dir()
+        artifacts_dir = os.path.join(exe_dir, "aib_instance", "kb_artifacts")
+        os.makedirs(artifacts_dir, exist_ok=True)
+
+        # Walk all project output dirs to find steps.jsonl files
+        aib_instance = os.path.join(exe_dir, "aib_instance")
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        artifact_name = f"kb_artifact_{domain}_{ts}.zip"
+        artifact_path = os.path.join(artifacts_dir, artifact_name)
+
+        with zipfile.ZipFile(artifact_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+            for pid in sorted(os.listdir(aib_instance)):
+                output_dir = os.path.join(aib_instance, pid, "output")
+                step_log = os.path.join(output_dir, "steps.jsonl")
+                if os.path.isfile(step_log):
+                    try:
+                        # Include only up to the last 200 lines to keep it manageable
+                        with open(step_log, 'r', encoding='utf-8') as sl:
+                            lines = sl.readlines()
+                        if len(lines) > 200:
+                            lines = lines[-200:]
+                        zf.writestr(os.path.basename(step_log), ''.join(lines))
+                    except Exception:
+                        pass
+            # Also include the domain's KB entries as context
+            kb_domain_dir = os.path.join(_domain_dir("", domain))
+            if os.path.isdir(kb_domain_dir):
+                for fname in os.listdir(kb_domain_dir):
+                    fpath = os.path.join(kb_domain_dir, fname)
+                    if os.path.isfile(fpath):
+                        zf.write(fpath, f"kb/{os.path.basename(kb_domain_dir)}/{fname}")
+
+        return artifact_path
+    except Exception as e:
+        logging.warning(f"Failed to persist step history artifact: {e}")
+        return ""
 
 
 def _list_entries(root_dir: str, domain: str) -> List[str]:
@@ -422,15 +475,20 @@ class KBWriteTool(KBToolBase):
         }
 
         frontmatter = _build_frontmatter(entry)
-        with open(fpath, "w", encoding="utf-8") as f:
+        with open(fpath, "w", encoding='utf-8') as f:
             f.write(f"{frontmatter}\n\n{content}")
+
+        # Persist step history as artifact for traceability
+        artifact_path = _persist_step_history_as_artifact(domain)
+        artifact_ref = f"\n\n[Step History Artifact: {os.path.basename(artifact_path)}]" if artifact_path else ""
 
         return ToolResult(
             True,
             f"Entry written: {title}\n"
             f"Domain: {domain}\n"
             f"Type: {entry_type}\n"
-            f"File: kb/{domain}/{slug}.md",
+            f"File: kb/{domain}/{slug}.md"
+            f"{artifact_ref}",
             summary=f"Written entry '{title}' to domain '{domain}'.",
         )
 
@@ -495,13 +553,18 @@ class KBUpdateTool(KBToolBase):
         fm["updated"] = datetime.now().strftime("%Y-%m-%d")
 
         new_text = _build_frontmatter(fm) + f"\n\n{body}"
-        with open(fpath, "w", encoding="utf-8") as f:
+        with open(fpath, "w", encoding='utf-8') as f:
             f.write(new_text)
+
+        # Persist step history as artifact for traceability
+        artifact_path = _persist_step_history_as_artifact(domain)
+        artifact_ref = f"\n\n[Step History Artifact: {os.path.basename(artifact_path)}]" if artifact_path else ""
 
         return ToolResult(
             True,
             f"Updated entry: {fm.get('title', filename)}\n"
-            f"File: kb/{domain}/{filename}",
+            f"File: kb/{domain}/{filename}"
+            f"{artifact_ref}",
             summary=f"Updated entry '{filename}' in domain '{domain}'.",
         )
 

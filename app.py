@@ -1885,6 +1885,59 @@ def api_serve_kb_export(filename):
     return send_from_directory(export_dir, filename)
 
 
+# --- Routes: Local LLM Server ---
+
+@app.route("/api/llm-server/models", methods=["GET"])
+def api_llm_server_models():
+    """Return available local model definitions."""
+    from agent_engine.local_llm_server import get_available_models
+    return jsonify(get_available_models())
+
+
+@app.route("/api/llm-server/status", methods=["GET"])
+def api_llm_server_status():
+    """Return the current server status."""
+    from agent_engine.local_llm_server import get_server
+    srv = get_server()
+    return jsonify({
+        "status": srv.status,
+        "model": srv.model,
+    })
+
+
+@app.route("/api/llm-server/start", methods=["POST"])
+def api_llm_server_start():
+    """Start the local LLM server with the specified model."""
+    data = request.json or {}
+    model_key = data.get("model", "")
+    if not model_key:
+        return jsonify({"error": "model key required"}), 400
+    from agent_engine.local_llm_server import get_server
+    srv = get_server()
+    result = srv.start(model_key)
+    if result["status"] == "error":
+        return jsonify(result), 400
+    return jsonify(result)
+
+
+@app.route("/api/llm-server/stop", methods=["POST"])
+def api_llm_server_stop():
+    """Stop the local LLM server."""
+    from agent_engine.local_llm_server import get_server
+    srv = get_server()
+    result = srv.stop()
+    return jsonify(result)
+
+
+@app.route("/api/llm-server/log", methods=["GET"])
+def api_llm_server_log():
+    """Return recent server log lines."""
+    from agent_engine.local_llm_server import get_server
+    srv = get_server()
+    lines = srv.get_log_lines(200)
+    return jsonify({"lines": lines})
+
+
 # --- Routes: Project Steps & Status ---
 @app.route("/api/projects/<pid>/steps", methods=["GET"])
 def api_project_steps(pid):
@@ -2051,7 +2104,18 @@ def api_get_state():
     except Exception:
         chat_count = 0
 
-    # 5. Live-view data for running projects
+    # 6. LLM server status
+    try:
+        from agent_engine.local_llm_server import get_server as _get_llm_server
+        _llm_srv = _get_llm_server()
+        llm_server_info = {
+            "status": _llm_srv.status,
+            "model": _llm_srv.model or "",
+        }
+    except Exception:
+        llm_server_info = {"status": "stopped", "model": ""}
+
+    # 7. Live-view data for running projects
     live_data = {}
     for rpid, rinfo in running_snapshot.items():
         output_dir = rinfo.get("output_dir", "")
@@ -2101,6 +2165,7 @@ def api_get_state():
         "settings": settings,
         "chat_count": chat_count,
         "live": live_data,
+        "llm_server": llm_server_info,
         "timestamp": datetime.now().isoformat(),
     })
 
