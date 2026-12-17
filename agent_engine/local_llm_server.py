@@ -129,7 +129,7 @@ _MODELS = [
 ]
 
 LLAMACPP_TAG = "b12387"
-UNIFIED_PORT = 8080
+UNIFIED_PORT = 8090
 
 
 def _get_base_dirs():
