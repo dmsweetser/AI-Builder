@@ -1606,26 +1606,24 @@ def _get_kb_exports_dir():
 
 @app.route("/api/kb/domains", methods=["GET"])
 def api_kb_domains():
-    """List all KB domains across all projects."""
-    projects = load_projects()
-    domains = {}
-    for p in projects:
-        root = p.get("rootDirectory", "")
-        pid = p.get("id", "")
-        kb_dir = os.path.join(root, "kb")
-        if os.path.isdir(kb_dir):
-            for d in os.listdir(kb_dir):
-                dpath = os.path.join(kb_dir, d)
-                if os.path.isdir(dpath):
-                    domains[f"{pid}:{d}"] = {
-                        "domain": d,
-                        "project_id": pid,
-                        "project_name": p.get("name", ""),
-                        "root_dir": root,
-                        "entry_count": len([f for f in os.listdir(dpath) if f.endswith(".md") and not f.startswith("_")]),
-                        "has_map": os.path.isfile(os.path.join(dpath, "_map.md")),
-                    }
-    return jsonify(list(domains.values()))
+    """List all KB domains from the instance-level KB."""
+    domains = []
+
+    from agent_engine.tools.kb_tool import _get_kb_base_path
+    instance_kb_base = _get_kb_base_path()
+    if os.path.isdir(instance_kb_base):
+        for d in os.listdir(instance_kb_base):
+            dpath = os.path.join(instance_kb_base, d)
+            if os.path.isdir(dpath):
+                domains.append({
+                    "domain": d,
+                    "project_id": "instance",
+                    "project_name": "Instance KB",
+                    "root_dir": instance_kb_base,
+                    "entry_count": len([f for f in os.listdir(dpath) if f.endswith(".md") and not f.startswith("_")]),
+                    "has_map": os.path.isfile(os.path.join(dpath, "_map.md")),
+                })
+    return jsonify(domains)
 
 @app.route("/api/kb/entries", methods=["GET", "POST"])
 def api_kb_entries():
@@ -1636,13 +1634,10 @@ def api_kb_entries():
     if not domain or not project_id:
         return jsonify({"error": "domain and project_id required"}), 400
 
-    # Find project root
-    project, _ = get_project(project_id)
-    if not project:
-        return jsonify({"error": "Project not found"}), 404
-
-    root_dir = project.get("rootDirectory", "")
-    d = os.path.join(root_dir, "kb", domain)
+    # Instance-level KB only
+    from agent_engine.tools.kb_tool import _get_kb_base_path
+    kb_base = _get_kb_base_path()
+    d = os.path.join(kb_base, domain)
     if not os.path.isdir(d):
         return jsonify({"entries": [], "map": None})
 
@@ -1685,12 +1680,10 @@ def api_kb_export():
     if not domain or not project_id:
         return jsonify({"error": "domain and project_id required"}), 400
 
-    project, _ = get_project(project_id)
-    if not project:
-        return jsonify({"error": "Project not found"}), 404
-
-    root_dir = project.get("rootDirectory", "")
-    d = os.path.join(root_dir, "kb", domain)
+    # Instance-level KB only
+    from agent_engine.tools.kb_tool import _get_kb_base_path
+    kb_base = _get_kb_base_path()
+    d = os.path.join(kb_base, domain)
     if not os.path.isdir(d):
         return jsonify({"error": "Domain not found"}), 404
 

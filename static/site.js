@@ -1163,6 +1163,7 @@ function loadKBDomains() {
         .then(function(r) { return r.json(); })
         .then(function(domains) {
             var sel = document.getElementById('kb-domain-select');
+            if (!sel) return;
             sel.innerHTML = '<option value="">Select domain...</option>';
             domains.forEach(function(d) {
                 var opt = document.createElement('option');
