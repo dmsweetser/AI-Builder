@@ -70,7 +70,6 @@ async function initUI() {
             if (panelId === 'projects-panel' || panelId === 'project-details-panel') renderProjects();
             else if (panelId === 'chat-panel') loadChats();
             else if (panelId === 'kb-panel') {
-                loadKBDomains();
                 if (_kbCurrentDomain) loadKBEntries();
             }
         }
@@ -106,9 +105,9 @@ function showTab(tabName) {
     });
     if (tabName === 'settings') loadSettingsUI();
     if (tabName === 'chat') loadChats();
+    if (tabName === 'kb') loadKBDomains();
     if (tabName === 'settings') updateLocalLLMUI();
 }
-
 // === Project Form Toggle ===
 function toggleCreateForm() {
     var form = document.getElementById('create-project-form');
