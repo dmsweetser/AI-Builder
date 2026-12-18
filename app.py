@@ -123,6 +123,8 @@ def _load_settings_unlocked():
     loaded.setdefault('dotnet_cli_path', "")
     loaded.setdefault('shared_tools_dir', "")
     loaded.setdefault('shared_kb_path', "")
+    loaded.setdefault('local_llm_autostart', False)
+    loaded.setdefault('local_llm_selected_model', "")
 
     return loaded
 
@@ -1615,6 +1617,16 @@ def api_kb_domains():
         for d in os.listdir(instance_kb_base):
             dpath = os.path.join(instance_kb_base, d)
             if os.path.isdir(dpath):
+                # Check for parent_domain metadata
+                meta_path = os.path.join(dpath, "_domain_meta.json")
+                parent_domain = "none"
+                if os.path.isfile(meta_path):
+                    try:
+                        with open(meta_path, "r") as mf:
+                            meta = json.load(mf)
+                            parent_domain = meta.get("parent_domain", "none")
+                    except Exception:
+                        pass
                 domains.append({
                     "domain": d,
                     "project_id": "instance",
@@ -1622,6 +1634,7 @@ def api_kb_domains():
                     "root_dir": instance_kb_base,
                     "entry_count": len([f for f in os.listdir(dpath) if f.endswith(".md") and not f.startswith("_")]),
                     "has_map": os.path.isfile(os.path.join(dpath, "_map.md")),
+                    "parent_domain": parent_domain,
                 })
     return jsonify(domains)
 
@@ -1638,8 +1651,20 @@ def api_kb_entries():
     from agent_engine.tools.kb_tool import _get_kb_base_path
     kb_base = _get_kb_base_path()
     d = os.path.join(kb_base, domain)
+
+    # Read domain metadata (parent_domain)
+    parent_domain = "none"
+    meta_path = os.path.join(d, "_domain_meta.json")
+    if os.path.isfile(meta_path):
+        try:
+            with open(meta_path, "r") as mf:
+                meta = json.load(mf)
+                parent_domain = meta.get("parent_domain", "none")
+        except Exception:
+            pass
+
     if not os.path.isdir(d):
-        return jsonify({"entries": [], "map": None})
+        return jsonify({"entries": [], "map": None, "parent_domain": parent_domain})
 
     # Read map
     map_entry = None
@@ -1668,7 +1693,7 @@ def api_kb_entries():
             "content": body,
         })
 
-    return jsonify({"map": map_entry, "entries": entries})
+    return jsonify({"map": map_entry, "entries": entries, "parent_domain": parent_domain})
 
 @app.route("/api/kb/export", methods=["POST"])
 def api_kb_export():
@@ -1929,11 +1954,80 @@ def api_llm_server_stop():
 
 @app.route("/api/llm-server/log", methods=["GET"])
 def api_llm_server_log():
-    """Return recent server log lines."""
+    """Return recent server log lines (aggregate from disk + queue)."""
     from agent_engine.local_llm_server import get_server
+    from agent_engine._paths import get_exe_dir
     srv = get_server()
-    lines = srv.get_log_lines(200)
-    return jsonify({"lines": lines})
+
+    # Get lines from the live queue
+    queue_lines = srv.get_log_lines(200)
+
+    # Also read the persisted log file for aggregate history
+    log_dir = os.path.join(get_exe_dir(), "aib_instance", "llm_server_logs")
+    log_path = os.path.join(log_dir, "server.log")
+    disk_lines = []
+    if os.path.isfile(log_path):
+        try:
+            with open(log_path, "r", encoding="utf-8") as f:
+                disk_lines = f.readlines()
+                # Keep last 200 lines from disk
+                if len(disk_lines) > 200:
+                    disk_lines = disk_lines[-200:]
+                disk_lines = [l.rstrip("\n") for l in disk_lines]
+        except Exception:
+            pass
+
+    # Combine: disk lines first, then any new lines from the live queue that aren't already in disk
+    combined = disk_lines[:]
+    queue_set = set(queue_lines)
+    for line in queue_lines:
+        if line not in queue_set or line not in disk_lines:
+            combined.append(line)
+
+    # De-duplicate while preserving order
+    seen = set()
+    unique = []
+    for line in combined:
+        if line not in seen:
+            seen.add(line)
+            unique.append(line)
+
+    return jsonify({"lines": unique[-400:]})  # cap at 400 lines total
+
+
+@app.route("/api/llm-server/model", methods=["POST"])
+def api_llm_server_save_model():
+    """Save the selected LLM model to settings."""
+    data = request.json or {}
+    model_key = data.get("model", "")
+    current = load_settings()
+    current["local_llm_selected_model"] = model_key
+    save_settings(current)
+    return jsonify({"status": "saved"})
+
+
+@app.route("/api/llm-server/model/reset", methods=["POST"])
+def api_llm_server_reset_model():
+    """Reset the selected LLM model: stop server, clear model files, clear settings."""
+    from agent_engine.local_llm_server import get_server, _find_model, _model_dir
+    srv = get_server()
+    result = srv.stop()
+
+    # Delete model files for the currently selected model
+    current = load_settings()
+    model_key = current.get("local_llm_selected_model", "")
+    if model_key:
+        model_def = _find_model(model_key)
+        if model_def:
+            model_dir = _model_dir(model_def)
+            if os.path.isdir(model_dir):
+                import shutil
+                shutil.rmtree(model_dir, ignore_errors=True)
+
+    current["local_llm_selected_model"] = ""
+    save_settings(current)
+
+    return jsonify({"status": "reset"})
 
 
 # --- Routes: Project Steps & Status ---

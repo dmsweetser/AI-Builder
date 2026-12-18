@@ -18,12 +18,12 @@
             <nav class="sidebar-nav" role="navigation" aria-label="Main navigation">
                 <pre id="moose">
  ___            ___
-\   \          /   \
-\___ \        /   __/
- \   \      /    __/
- \___\______/  __/
-    \_       _/
-      | @ @  \_
+ \   \          /   \
+ \___ \        /   __/
+  \   \      /    __/
+  \___\______/  __/
+     \_       _/
+       | @ @  \_
 |
      _/     /\
       /o)  (o/\ \_
@@ -249,9 +249,14 @@
                             </select>
                         </div>
                         <div class="setting-row">
+                            <label for="set-local-llm-autostart">Autostart on App Launch</label>
+                            <input type="checkbox" id="set-local-llm-autostart" name="local_llm_autostart">
+                        </div>
+                        <div class="setting-row">
                             <div id="llm-server-controls" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                                 <button type="button" class="btn btn-primary" id="btn-llm-start" onclick="startLocalLLM()">START</button>
                                 <button type="button" class="btn btn-danger" id="btn-llm-stop" onclick="stopLocalLLM()" style="display:none;">STOP</button>
+                                <button type="button" class="btn btn-secondary" id="btn-llm-reset" onclick="resetLLMModel()" style="display:none;">RESET MODEL</button>
                                 <span id="llm-server-status" style="margin-left:12px;color:var(--text-muted);font-size:12px;">Not started</span>
                             </div>
                         </div>
@@ -263,7 +268,7 @@
                                     <button type="button" class="btn btn-xs btn-secondary" onclick="downloadLLMLog()" style="font-size:10px;padding:2px 6px;">DOWNLOAD</button>
                                 </span>
                             </div>
-                            <div id="llm-log-content" style="min-height:250px;background:#111;padding:12px;font-family:monospace;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all;max-height:300px;overflow-y:auto;border-radius:6px;border:1px solid var(--border);color:var(--text);"></div>
+                            <div id="llm-log-content" style="min-height:480px;max-height:480px;background:#111;padding:12px;font-family:monospace;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all;overflow-y:auto;border-radius:6px;border:1px solid var(--border);color:var(--text);"></div>
                         </div>
                     </div>
                 </form>

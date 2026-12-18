@@ -79,6 +79,9 @@ async function initUI() {
             ls.classList.add('fade-out');
         }
     }, 3000);
+
+    // Try autostarting LLM server if configured
+    tryAutostartLLM();
 }
 
 // === Tab Management ===
@@ -100,7 +103,10 @@ function showTab(tabName) {
             b.setAttribute('tabindex', '0');
         }
     });
-    if (tabName === 'settings') loadSettingsUI();
+    if (tabName === 'settings') {
+        loadSettingsUI();
+        document.querySelector('.main-content').style.paddingBottom = '250px';
+    }
     if (tabName === 'chat') loadChats();
     if (tabName === 'kb') loadKBDomains();
     if (tabName === 'settings') updateLocalLLMUI();
@@ -745,8 +751,29 @@ function loadSettingsUI() {
     set('set-shared-tools-dir', settings.shared_tools_dir || '');
     set('set-shared-kb-path', settings.shared_kb_path || '');
 
+    // Local LLM settings
+    var autostartEl = document.getElementById('set-local-llm-autostart');
+    if (autostartEl) autostartEl.checked = settings.local_llm_autostart || false;
+
     // Load local LLM model options
     loadLocalLLMModels();
+    // Restore saved model selection
+    var savedModel = settings.local_llm_selected_model || '';
+    if (savedModel) {
+        var modelSel = document.getElementById('set-local-llm-model');
+        if (modelSel) {
+            // Wait for models to load then select
+            var modelCheck = setInterval(function() {
+                for (var i = 0; i < modelSel.options.length; i++) {
+                    if (modelSel.options[i].value === savedModel) {
+                        modelSel.selectedIndex = i;
+                        break;
+                    }
+                }
+            }, 100);
+            setTimeout(function() { clearInterval(modelCheck); }, 5000);
+        }
+    }
     updateLocalLLMUI();
 }
 
@@ -763,6 +790,8 @@ function loadLocalLLMModels() {
                 opt.textContent = m.name + ' (' + (m.size || 'unknown size') + ')';
                 sel.appendChild(opt);
             });
+            // Attach onchange to save selection
+            sel.onchange = saveLLMModelSelection;
         })
         .catch(function(err) {
             console.error('Failed to load LLM models:', err);
@@ -775,6 +804,7 @@ function updateLocalLLMUI() {
         .then(function(data) {
             var startBtn = document.getElementById('btn-llm-start');
             var stopBtn = document.getElementById('btn-llm-stop');
+            var resetBtn = document.getElementById('btn-llm-reset');
             var statusEl = document.getElementById('llm-server-status');
             var modelSel = document.getElementById('set-local-llm-model');
             var endpointUrl = document.getElementById('set-custom-endpoint-url');
@@ -782,6 +812,13 @@ function updateLocalLLMUI() {
             var modelName = document.getElementById('set-custom-model-name');
             var logPanel = document.getElementById('llm-log-panel');
             var logControls = document.getElementById('llm-log-controls');
+
+            // Show reset button when a model is selected (even if not running)
+            if (modelSel && modelSel.value) {
+                if (resetBtn) resetBtn.style.display = 'inline-block';
+            } else {
+                if (resetBtn) resetBtn.style.display = 'none';
+            }
 
             if (data.status === 'running') {
                 if (startBtn) startBtn.style.display = 'none';
@@ -967,6 +1004,7 @@ function saveSettings() {
         max_context_tokens: document.getElementById('set-max-context-tokens').value,
         shared_tools_dir: document.getElementById('set-shared-tools-dir').value,
         shared_kb_path: document.getElementById('set-shared-kb-path').value,
+        local_llm_autostart: document.getElementById('set-local-llm-autostart').checked,
     };
     fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings) })
         .then(function(r) { return r.json(); })
@@ -975,6 +1013,57 @@ function saveSettings() {
             else showNotification('Failed to save settings: ' + (data.error || 'Unknown error'), 'info');
         })
         .catch(function(err) { console.error('Failed to save settings:', err); showNotification('Failed to save settings.', 'info'); });
+}
+
+// Save selected LLM model to settings
+function saveLLMModelSelection() {
+    var sel = document.getElementById('set-local-llm-model');
+    if (!sel) return;
+    var modelKey = sel.value;
+    fetch('/api/llm-server/model', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: modelKey })
+    }).catch(function(err) { console.error('Failed to save LLM model selection:', err); });
+}
+
+// Reset the LLM model: stop server, clear model files, clear settings
+function resetLLMModel() {
+    if (!confirm('This will stop the LLM server and delete all downloaded model files for the current model. You can restart fresh. Continue?')) return;
+    fetch('/api/llm-server/model/reset', { method: 'POST' })
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            showNotification('LLM model reset. You can now select and download a fresh model.', 'success');
+            updateLocalLLMUI();
+            // Clear the model select
+            var sel = document.getElementById('set-local-llm-model');
+            if (sel) sel.selectedIndex = 0;
+        })
+        .catch(function(err) {
+            showNotification('Failed to reset: ' + err.message, 'error');
+        });
+}
+
+// Autostart the LLM server if configured
+function tryAutostartLLM() {
+    var settings = _uiState.settings || {};
+    if (!settings.local_llm_autostart) return;
+    var modelKey = settings.local_llm_selected_model || '';
+    if (!modelKey) return;
+    // Check if server is not already running
+    fetch('/api/llm-server/status')
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            if (data.status !== 'running' && data.status !== 'starting') {
+                // Start the server with the saved model
+                fetch('/api/llm-server/start', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ model: modelKey })
+                }).catch(function(err) { console.warn('Autostart failed:', err); });
+            }
+        })
+        .catch(function() {});
 }
 
 function closeActionsModal() { document.getElementById('actions-modal').style.display = 'none'; }
@@ -1164,7 +1253,8 @@ function loadKBDomains() {
             domains.forEach(function(d) {
                 var opt = document.createElement('option');
                 opt.value = d.domain + '|' + d.project_id;
-                opt.textContent = d.project_name + ' / ' + d.domain + ' (' + d.entry_count + ' entries)';
+                var parentLabel = d.parent_domain && d.parent_domain !== 'none' ? ' ↳ ' + d.parent_domain : '';
+                opt.textContent = d.project_name + ' / ' + d.domain + ' (' + d.entry_count + ' entries)' + parentLabel;
                 sel.appendChild(opt);
             });
         })
@@ -1207,6 +1297,13 @@ function loadKBEntries() {
 function renderKBContent(data) {
     var container = document.getElementById('kb-content');
     var html = '';
+
+    // Parent domain info
+    if (data.parent_domain && data.parent_domain !== 'none') {
+        html += '<div class="kb-map" style="border-color:var(--mc-gold);margin-bottom:8px;">';
+        html += '<span style="font-size:9px;color:var(--mc-gold);">Parent domain: ' + escapeHtml(data.parent_domain) + '</span>';
+        html += '</div>';
+    }
 
     // Mental map
     if (data.map) {

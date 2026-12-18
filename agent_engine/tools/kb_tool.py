@@ -13,6 +13,7 @@ Each entry has YAML frontmatter:
   title: "..."
   type: strategy|observation|fact|lesson|raw|map
   domain: "..."
+  parent_domain: "..." (optional, the parent KB domain for hierarchical organization)
   tags: [tag1, tag2]
   created: "2026-12-15"
   updated: "2026-12-15"
@@ -169,8 +170,10 @@ def _parse_frontmatter(text: str) -> tuple:
 def _build_frontmatter(entry: dict) -> str:
     """Build frontmatter string from an entry dict."""
     lines = ["---"]
-    for k in ("title", "type", "domain", "tags", "created", "updated"):
+    for k in ("title", "type", "domain", "parent_domain", "tags", "created", "updated"):
         v = entry.get(k, "")
+        if v == "":
+            continue
         if isinstance(v, list):
             lines.append(f"{k}: [{', '.join(str(x) for x in v)}]")
         else:
@@ -629,5 +632,107 @@ class KBListTool(KBToolBase):
             True,
             output,
             summary=f"Found {len(summary_list)} entries in domain '{domain}'."
+        )
+
+
+# --- kb_update_map tool ---
+
+class KBUpdateMapTool(KBToolBase):
+    """Update the mental map for a knowledge base domain.
+
+    The mental map is a living document the agent maintains to track
+    its understanding of the project. Use this to update the map
+    sections (Structure, Known patterns, Known gotchas, Active issues).
+
+    Parameters:
+      domain: the project/domain name
+      content: the new full mental map body text (everything after the frontmatter)
+    """
+
+    name = "kb_update_map"
+    description = (
+        "Update the mental map for a knowledge base domain. "
+        "The mental map is a living document that tracks the agent's "
+        "understanding of the project. Use this to update sections "
+        "like Structure, Known patterns, Known gotchas, and Active issues. "
+        "Parameters: domain (required), content (the new full body text)."
+    )
+    parameters = {
+        "domain": "string (required, the project/domain name)",
+        "content": "string (the new full mental map body text)",
+    }
+
+    def execute(self, params: Dict[str, str]) -> ToolResult:
+        domain = self._ensure_kb_initialized(params.get("domain", ""))
+
+        new_content = params.get("content", "")
+        map_path = os.path.join(_domain_dir(self.root_dir, domain), "_map.md")
+
+        existing_text = ""
+        if os.path.isfile(map_path):
+            with open(map_path, "r", encoding="utf-8") as f:
+                existing_text = f.read()
+
+        if existing_text:
+            fm, _ = _parse_frontmatter(existing_text)
+        else:
+            fm = {}
+
+        fm["title"] = f"{domain.title()} mental map"
+        fm["type"] = "map"
+        fm["domain"] = domain
+        fm["updated"] = datetime.now().strftime("%Y-%m-%d")
+
+        new_text = _build_frontmatter(fm) + f"\n\n{new_content}"
+        with open(map_path, "w", encoding='utf-8') as f:
+            f.write(new_text)
+
+        return ToolResult(
+            True,
+            f"Updated mental map for domain '{domain}'.",
+            summary=f"Updated mental map in domain '{domain}'.",
+        )
+
+
+# --- kb_associate_domain tool ---
+
+class KBAssociateDomainTool(KBToolBase):
+    """Associate a KB domain with a parent domain to create a hierarchy.
+
+    This allows the agent to reassociate a domain so it becomes a branch
+    of another KB domain. The parent_domain is stored in the domain's
+    metadata file. Defaults to 'root' or 'none' if not specified.
+
+    Parameters:
+      domain: the domain to reassociate
+      parent_domain: the parent domain name (default: 'none')
+    """
+
+    name = "kb_associate_domain"
+    description = (
+        "Associate a KB domain with a parent domain to create a hierarchy. "
+        "The agent can use this to reassociate a domain so it becomes a "
+        "branch of another KB domain. Defaults to 'root' or 'none' if not "
+        "specified. Parameters: domain (required), parent_domain (default: 'none')."
+    )
+    parameters = {
+        "domain": "string (required, the domain to reassociate)",
+        "parent_domain": "string (optional, parent domain name; default: 'none')",
+    }
+
+    def execute(self, params: Dict[str, str]) -> ToolResult:
+        domain = self._ensure_kb_initialized(params.get("domain", ""))
+        parent_domain = params.get("parent_domain", "none") or "none"
+
+        # Write metadata file for the domain
+        meta_path = os.path.join(_domain_dir(self.root_dir, domain), "_domain_meta.json")
+        meta = {"parent_domain": parent_domain, "updated": datetime.now().strftime("%Y-%m-%d")}
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f, indent=2)
+
+        return ToolResult(
+            True,
+            f"Domain '{domain}' is now associated with parent domain '{parent_domain}'.",
+            summary=f"Associated domain '{domain}' with parent '{parent_domain}'.",
         )
 

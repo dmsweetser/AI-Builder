@@ -139,7 +139,7 @@ body {
 
 #moose {
     font-size: 8px;
-    line-height: 1.1;
+    line-height: 1.2;
     color: var(--mc-diamond);
     text-shadow: 1px 1px 0 #000;
     margin-bottom: 8px;
@@ -148,6 +148,12 @@ body {
     letter-spacing: 2px;
     text-align: center;
     animation: moose-pulse 2s infinite ease-in-out;
+    white-space: pre;
+    font-family: 'Press Start 2P', monospace;
+    tab-size: 4;
+    -moz-tab-size: 4;
+    display: inline-block;
+    width: 100%;
 }
 
 @keyframes moose-pulse {
