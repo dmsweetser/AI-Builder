@@ -123,8 +123,6 @@ def _load_settings_unlocked():
     loaded.setdefault('dotnet_cli_path', "")
     loaded.setdefault('shared_tools_dir', "")
     loaded.setdefault('shared_kb_path', "")
-    loaded.setdefault('local_llm_autostart', False)
-    loaded.setdefault('local_llm_selected_model', "")
 
     return loaded
 
@@ -1903,172 +1901,6 @@ def api_serve_kb_export(filename):
     return send_from_directory(export_dir, filename)
 
 
-# --- Routes: Local LLM Server ---
-
-@app.route("/api/llm-server/models", methods=["GET"])
-def api_llm_server_models():
-    """Return available local model definitions."""
-    from agent_engine.local_llm_server import get_available_models
-    return jsonify(get_available_models())
-
-
-@app.route("/api/llm-server/status", methods=["GET"])
-def api_llm_server_status():
-    """Return the current server status."""
-    from agent_engine.local_llm_server import get_server
-    srv = get_server()
-    result = {
-        "status": srv.status,
-        "model": srv.model,
-    }
-    if srv.status == "running":
-        result["port"] = srv.port
-    if srv.status == "error":
-        result["error"] = "Server encountered an error"
-    return jsonify(result)
-
-
-@app.route("/api/llm-server/start", methods=["POST"])
-def api_llm_server_start():
-    """Start the local LLM server with the specified model."""
-    data = request.json or {}
-    model_key = data.get("model", "")
-    if not model_key:
-        return jsonify({"error": "model key required"}), 400
-    from agent_engine.local_llm_server import get_server
-    srv = get_server()
-    result = srv.start(model_key)
-    if result["status"] == "error":
-        return jsonify(result), 400
-    return jsonify(result)
-
-
-@app.route("/api/llm-server/stop", methods=["POST"])
-def api_llm_server_stop():
-    """Stop the local LLM server."""
-    from agent_engine.local_llm_server import get_server
-    srv = get_server()
-    result = srv.stop()
-    return jsonify(result)
-
-
-@app.route("/api/llm-server/validate", methods=["POST"])
-def api_llm_server_validate():
-    """Validate that the llama-server starts successfully with a given model."""
-    data = request.json or {}
-    model_key = data.get("model", "")
-    if not model_key:
-        return jsonify({"error": "model key required"}), 400
-    from agent_engine.local_llm_server import get_server
-    srv = get_server()
-    result = srv.validate_model(model_key)
-    if result.get("success"):
-        return jsonify(result)
-    return jsonify(result), 400
-
-
-@app.route("/api/llm-server/log", methods=["GET"])
-def api_llm_server_log():
-    """Return all lines from the log file (for UI polling)."""
-    from agent_engine.local_llm_server import get_server
-    srv = get_server()
-
-    # Read ALL lines from the log file
-    lines = srv.get_all_log_lines(9999)
-
-    return jsonify({"lines": lines})
-
-
-@app.route("/api/llm-server/diagnostics", methods=["GET"])
-def api_llm_server_diagnostics():
-    """Return structured diagnostics for the LLM server session."""
-    from agent_engine.local_llm_server import get_server, _model_dir
-    srv = get_server()
-
-    # Gather process info
-    proc_info = {}
-    if srv._process is not None:
-        if srv._process.poll() is None:
-            proc_info = {
-                "alive": True,
-                "pid": srv._process.pid,
-                "uptime_s": round(time.time() - (srv._process_start_time or 0), 1),
-            }
-        else:
-            proc_info = {
-                "alive": False,
-                "pid": srv._process.pid,
-                "exit_code": srv._process_exit_code,
-                "exit_reason": srv._process_exit_reason,
-            }
-
-    # Gather model file info
-    model_info = {}
-    if srv._model_def:
-        model_dir = _model_dir(srv._model_def)
-        model_file = os.path.join(model_dir, srv._model_def["file"])
-        model_info = {
-            "model_key": srv._model_def["key"],
-            "display": srv._model_def["display"],
-            "model_file": model_file,
-            "model_exists": os.path.isfile(model_file),
-            "model_size_mb": round(os.path.getsize(model_file) / (1024*1024), 1) if os.path.isfile(model_file) else None,
-            "mmproj": srv._model_def["mmproj"],
-            "mmproj_exists": os.path.isfile(os.path.join(model_dir, srv._model_def["mmproj"])),
-            "mtp": srv._model_def.get("mtp_file"),
-            "context": srv._model_def["context"],
-            "batch_size": srv._model_def["batch_size"],
-            "cache_k": srv._model_def["cache_k"],
-            "cache_v": srv._model_def["cache_v"],
-        }
-
-    return jsonify({
-        "status": srv.status,
-        "model": srv.model,
-        "port": srv.port,
-        "process": proc_info,
-        "model_files": model_info,
-        "diagnostics": srv._start_diagnostics,
-        "lifecycle_events": srv._lifecycle_events,
-        "log_file": srv._log_path,
-    })
-
-
-@app.route("/api/llm-server/model", methods=["POST"])
-def api_llm_server_save_model():
-    """Save the selected LLM model to settings."""
-    data = request.json or {}
-    model_key = data.get("model", "")
-    current = load_settings()
-    current["local_llm_selected_model"] = model_key
-    save_settings(current)
-    return jsonify({"status": "saved"})
-
-
-@app.route("/api/llm-server/model/reset", methods=["POST"])
-def api_llm_server_reset_model():
-    """Reset the selected LLM model: stop server, clear model files, clear settings."""
-    from agent_engine.local_llm_server import get_server, _find_model, _model_dir
-    srv = get_server()
-    result = srv.stop()
-
-    # Delete model files for the currently selected model
-    current = load_settings()
-    model_key = current.get("local_llm_selected_model", "")
-    if model_key:
-        model_def = _find_model(model_key)
-        if model_def:
-            model_dir = _model_dir(model_def)
-            if os.path.isdir(model_dir):
-                import shutil
-                shutil.rmtree(model_dir, ignore_errors=True)
-
-    current["local_llm_selected_model"] = ""
-    save_settings(current)
-
-    return jsonify({"status": "reset"})
-
-
 # --- Routes: Project Steps & Status ---
 @app.route("/api/projects/<pid>/steps", methods=["GET"])
 def api_project_steps(pid):
@@ -2235,18 +2067,7 @@ def api_get_state():
     except Exception:
         chat_count = 0
 
-    # 6. LLM server status
-    try:
-        from agent_engine.local_llm_server import get_server as _get_llm_server
-        _llm_srv = _get_llm_server()
-        llm_server_info = {
-            "status": _llm_srv.status,
-            "model": _llm_srv.model or "",
-        }
-    except Exception:
-        llm_server_info = {"status": "stopped", "model": ""}
-
-    # 7. Live-view data for running projects
+    # 6. Live-view data for running projects
     live_data = {}
     for rpid, rinfo in running_snapshot.items():
         output_dir = rinfo.get("output_dir", "")
@@ -2296,7 +2117,6 @@ def api_get_state():
         "settings": settings,
         "chat_count": chat_count,
         "live": live_data,
-        "llm_server": llm_server_info,
         "timestamp": datetime.now().isoformat(),
     })
 

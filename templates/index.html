@@ -240,37 +240,7 @@
                                 placeholder="/path/to/shared/kb — leave empty for instance-level KB">
                         </div>
 
-                        <!-- Local LLM Server Section -->
-                        <div class="setting-divider">Local LLM Server (Built-in)</div>
-                        <div class="setting-row">
-                            <label for="set-local-llm-model">Model</label>
-                            <select id="set-local-llm-model" name="local_llm_model">
-                                <option value="">Select a model…</option>
-                            </select>
-                        </div>
-                        <div class="setting-row">
-                            <label for="set-local-llm-autostart">Autostart on App Launch</label>
-                            <input type="checkbox" id="set-local-llm-autostart" name="local_llm_autostart">
-                        </div>
-                        <div class="setting-row">
-                            <div id="llm-server-controls" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                                <button type="button" class="btn btn-primary" id="btn-llm-start" onclick="startLocalLLM()">START</button>
-                                <button type="button" class="btn btn-success" id="btn-llm-validate" onclick="validateLocalLLMModel()" style="display:none;">VALIDATE</button>
-                                <button type="button" class="btn btn-danger" id="btn-llm-stop" onclick="stopLocalLLM()" style="display:none;">STOP</button>
-                                <button type="button" class="btn btn-secondary" id="btn-llm-reset" onclick="resetLLMModel()" style="display:none;">RESET MODEL</button>
-                                <span id="llm-server-status" style="margin-left:12px;color:var(--text-muted);font-size:12px;">Not started</span>
-                            </div>
-                        </div>
-                        <!-- Inline LLM Server Log Panel -->
-                        <div class="setting-row full-width" id="llm-log-panel" style="display:none;margin-top:8px;">
-                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                                <span style="font-size:11px;font-weight:bold;color:var(--text-muted);">LLM SERVER LOG</span>
-                                <span id="llm-log-controls" style="display:none;">
-                                    <button type="button" class="btn btn-xs btn-secondary" onclick="downloadLLMLog()" style="font-size:10px;padding:2px 6px;">DOWNLOAD</button>
-                                </span>
-                            </div>
-                            <div id="llm-log-content" style="min-height:480px;max-height:480px;background:#111;padding:12px;font-family:monospace;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-all;overflow-y:auto;border-radius:6px;border:1px solid var(--border);color:var(--text);"></div>
-                        </div>
+
                     </div>
                 </form>
             </div>
