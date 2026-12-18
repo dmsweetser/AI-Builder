@@ -613,9 +613,9 @@ def _build_server_args(model_def: dict) -> list:
     return args
 
 
-# ---------------------------------------------------------------------------
+# -----------------------------------------------------------------------
 # Server lifecycle
-# ---------------------------------------------------------------------------
+# -----------------------------------------------------------------------
 
 class LocalLLMServer:
     """Manages a single llama-server process."""
@@ -626,12 +626,49 @@ class LocalLLMServer:
         self._lock = threading.Lock()
         self._status = "stopped"  # stopped | starting | running | stopping | error
         self._log_queue: queue.Queue = queue.Queue()
-        self._log_fh = None  # date-stamped log file handle
-        self._log_path = ""  # path to the date-stamped log file
+        self._log_fh = None  # log file handle
+        self._log_path = ""  # path to the log file
         self._thread: Optional[threading.Thread] = None
         self._stdout_thread: Optional[threading.Thread] = None
         self._stderr_thread: Optional[threading.Thread] = None
         self._port = UNIFIED_PORT
+        self._start_diagnostics: list = []  # pre-start diagnostic records
+        self._lifecycle_events: list = []  # lifecycle event records
+        self._process_start_time: Optional[float] = None
+        self._process_exit_code: Optional[int] = None
+        self._process_exit_reason: Optional[str] = None  # "normal" | "error" | "signal" | "killed" | "timeout"
+
+    # -------------------------------------------------------------------
+    # Structured logging helpers
+    # -------------------------------------------------------------------
+
+    def _log(self, tag: str, message: str, detail: Optional[dict] = None):
+        """Write a structured log line to the log file and queue."""
+        ts = datetime.now().isoformat()
+        entry = f"[{ts}] [{tag}] {message}"
+        if detail:
+            try:
+                entry += f" | {json.dumps(detail)}"
+            except Exception:
+                pass
+        self._log_queue.put(entry)
+        if self._log_fh:
+            try:
+                self._log_fh.write(entry + "\n")
+                self._log_fh.flush()
+            except Exception:
+                pass
+
+    def _log_diag(self, label: str, value, detail: Optional[dict] = None):
+        """Record a pre-start diagnostic fact."""
+        rec = {"label": label, "value": str(value), "detail": detail or {}}
+        self._start_diagnostics.append(rec)
+        self._log("DIAG", f"{label}: {value}", rec.get("detail"))
+
+    def _log_event(self, event: str, detail: Optional[dict] = None):
+        """Record a lifecycle event."""
+        self._lifecycle_events.append({"event": event, "detail": detail or {}})
+        self._log("EVENT", event, detail)
 
     @property
     def status(self) -> str:
@@ -661,20 +698,33 @@ class LocalLLMServer:
             if self._status in ("starting", "stopping"):
                 return {"status": "error", "message": f"Server is {self._status}."}
 
-        logger.info(f"=== Starting LocalLLMServer for model_key={model_key} ===")
-        logger.info(f"Platform: {platform.system()} {platform.machine()}")
-        logger.info(f"Python: {sys.version}")
+        # --- Pre-start diagnostics ---
+        self._start_diagnostics = []
+        self._log_event("start_requested", {"model_key": model_key})
+
+        self._log("DIAG", "Platform", {"os": platform.system(), "arch": platform.machine(), "python": sys.version})
 
         # Find model definition
         model_def = _find_model(model_key)
         if not model_def:
+            self._log_event("model_not_found", {"model_key": model_key})
             logger.error(f"Unknown model: {model_key}")
             return {"status": "error", "message": f"Unknown model: {model_key}"}
 
-        logger.info(f"Model: {model_def['display']} ({model_def['size']})")
-        logger.info(f"  context={model_def['context']} cache_k={model_def['cache_k']} cache_v={model_def['cache_v']}")
-        logger.info(f"  batch={model_def['batch_size']} ubatch={model_def['ubatch_size']} temp={model_def['temp']} top_p={model_def['top_p']} top_k={model_def['top_k']}")
-        logger.info(f"  mtp_file={model_def.get('mtp_file', 'None')}")
+        self._log("DIAG", "Model selected", {
+            "display": model_def["display"],
+            "size": model_def["size"],
+            "file": model_def["file"],
+            "context": model_def["context"],
+            "cache_k": model_def["cache_k"],
+            "cache_v": model_def["cache_v"],
+            "batch_size": model_def["batch_size"],
+            "ubatch_size": model_def["ubatch_size"],
+            "temp": model_def["temp"],
+            "top_p": model_def["top_p"],
+            "top_k": model_def["top_k"],
+            "mtp_file": model_def.get("mtp_file"),
+        })
 
         with self._lock:
             self._model_def = model_def
@@ -682,97 +732,142 @@ class LocalLLMServer:
 
         # GPU backend info
         gpu_backend = _is_gpu_backend()
-        logger.info(f"GPU backend: {gpu_backend}")
+        self._log("DIAG", "GPU backend", {"is_gpu": gpu_backend})
         os_name, arch = _os_and_arch()
         if os_name == "darwin":
-            logger.info(f"  macOS {arch} → Metal (GPU)")
+            self._log("DIAG", "GPU path", {"platform": "macOS", "arch": arch, "backend": "Metal"})
         elif os_name == "linux":
             has_cuda = _detect_cuda()
             cuda_ver = _detect_cuda_version()
-            logger.info(f"  Linux {arch} CUDA={has_cuda} CUDA_ver={cuda_ver}")
+            self._log("DIAG", "GPU path", {"platform": "Linux", "arch": arch, "cuda": has_cuda, "cuda_ver": cuda_ver})
         elif os_name == "windows":
             has_cuda = _detect_cuda()
-            logger.info(f"  Windows CUDA={has_cuda}")
+            self._log("DIAG", "GPU path", {"platform": "Windows", "cuda": has_cuda})
 
         # llama.cpp binary check
         server_bin = _server_binary_path()
-        logger.info(f"llama-server binary: {server_bin or 'NOT FOUND'}")
         if server_bin and os.path.isfile(server_bin):
-            logger.info(f"  binary size: {os.path.getsize(server_bin) / (1024*1024):.1f} MB")
-            logger.info(f"  executable: {os.access(server_bin, os.X_OK)}")
+            self._log("DIAG", "llama-server binary", {
+                "path": server_bin,
+                "size_mb": round(os.path.getsize(server_bin) / (1024*1024), 1),
+                "executable": os.access(server_bin, os.X_OK),
+            })
+        else:
+            self._log("DIAG", "llama-server binary", {"found": False})
 
         # Install llama.cpp if needed
         if not server_bin:
-            logger.info("Installing llama.cpp...")
+            self._log_event("installing_llamacpp")
             archive_url, cudart_url = _llamacpp_download_url()
-            logger.info(f"  Will download: {archive_url}")
+            self._log("DIAG", "llama.cpp download URL", {"url": archive_url})
             if not _install_llamacpp():
+                self._log_event("llamacpp_install_failed")
                 with self._lock:
                     self._status = "error"
                 return {"status": "error", "message": "Failed to install llama.cpp."}
             server_bin = _server_binary_path()
-            logger.info(f"After install, binary: {server_bin}")
             if not server_bin:
+                self._log_event("llamacpp_binary_not_found_after_install")
                 with self._lock:
                     self._status = "error"
                 return {"status": "error", "message": "llama-server binary not found after installation."}
+            self._log("DIAG", "llama-server binary after install", {"path": server_bin})
 
         # Download model
         with self._lock:
             self._status = "starting"
-        logger.info(f"Ensuring model {model_def['display']} is downloaded...")
         model_dir = _model_dir(model_def)
-        logger.info(f"Model directory: {model_dir}")
         model_file = os.path.join(model_dir, model_def["file"])
-        logger.info(f"Expected model file: {model_file}")
+        self._log("DIAG", "Model files", {"model_dir": model_dir, "model_file": model_file})
+
         if os.path.exists(model_file):
-            logger.info(f"  exists: True, size: {os.path.getsize(model_file) / (1024*1024):.1f} MB")
+            self._log("DIAG", "Model file", {
+                "exists": True,
+                "size_mb": round(os.path.getsize(model_file) / (1024*1024), 1),
+            })
         else:
-            logger.info(f"  exists: False")
+            self._log("DIAG", "Model file", {"exists": False})
 
         download_ok = _download_model(model_def)
         if not download_ok:
+            self._log_event("model_download_failed", {"model": model_def["display"]})
             with self._lock:
                 self._status = "error"
             return {"status": "error", "message": f"Failed to download model: {model_def['display']}"}
 
         # Verify model file exists after download
         if not os.path.isfile(model_file):
-            logger.error(f"Model file missing after download: {model_file}")
+            self._log_event("model_file_missing_after_download", {"model_file": model_file})
             with self._lock:
                 self._status = "error"
             return {"status": "error", "message": f"Model file missing after download: {model_file}"}
-        logger.info(f"Model file verified: {model_file} ({os.path.getsize(model_file) / (1024*1024):.1f} MB)")
+
+        # Check mmproj
+        mmproj_file = os.path.join(model_dir, model_def["mmproj"])
+        mmproj_ok = os.path.isfile(mmproj_file)
+        self._log("DIAG", "mmproj", {"file": model_def["mmproj"], "exists": mmproj_ok})
+        if mmproj_ok:
+            self._log("DIAG", "mmproj", {"size_mb": round(os.path.getsize(mmproj_file) / (1024*1024), 1)})
+
+        # Check MTP draft
+        if model_def.get("mtp_file"):
+            mtp_path = os.path.join(model_dir, model_def["mtp_file"])
+            mtp_ok = os.path.isfile(mtp_path)
+            self._log("DIAG", "MTP draft", {"file": model_def["mtp_file"], "exists": mtp_ok})
 
         # Build command with per-model, per-backend, per-platform args
         args = _build_server_args(model_def)
         gpu_label = "CUDA/Metal" if gpu_backend else "CPU"
-        logger.info(f"Server command ({gpu_label} backend):")
-        logger.info(f"  {' '.join(args)}")
+        self._log("DIAG", "Server command", {
+            "gpu_backend": gpu_label,
+            "command": args,
+        })
 
         # Check port availability
         port = UNIFIED_PORT
+        port_status = "free"
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 if s.connect_ex(("127.0.0.1", port)) == 0:
-                    logger.info(f"Port {port} is in use, attempting to stop existing server...")
+                    port_status = "in_use_cleared"
+                    self._log_event("port_in_use", {"port": port, "action": "stopping_existing"})
                     self.stop()
                     time.sleep(1)
         except Exception:
-            pass
+            port_status = "check_failed"
+        self._log("DIAG", "Port check", {"port": port, "status": port_status})
 
-        # Start the server process — tee stdout/stderr to a date-stamped log file
+        # Prepare log file
         from agent_engine._paths import get_exe_dir
-        log_dir = os.path.join(get_exe_dir(), "aib_instance", "llm_server_logs")
-        os.makedirs(log_dir, exist_ok=True)
-        date_stamp = datetime.now().strftime("%Y%m%d")
-        log_path = os.path.join(log_dir, f"server_{date_stamp}.log")
+        aib_instance_dir = os.path.join(get_exe_dir(), "aib_instance")
+        os.makedirs(aib_instance_dir, exist_ok=True)
+        log_path = os.path.join(aib_instance_dir, "llm_server.log")
 
         try:
             log_fh = open(log_path, "w", encoding="utf-8")
         except Exception as e:
             logger.warning(f"Could not open log file {log_path}: {e}")
             log_fh = None
+
+        self._log_path = log_path
+        self._log_fh = log_fh
+
+        # Write startup banner with full diagnostics to the log file
+        if self._log_fh:
+            banner = (
+                f"[{datetime.now().isoformat()}] === Starting llama-server with {model_def['display']} ===\n"
+                f"[{datetime.now().isoformat()}] Platform: {platform.system()} {platform.machine()} ({sys.version})\n"
+                f"[{datetime.now().isoformat()}] Model: {model_def['display']} ({model_def['size']})\n"
+                f"[{datetime.now().isoformat()}] GPU: {gpu_label} | Port: {port}\n"
+                f"[{datetime.now().isoformat()}] Model file: {model_file} ({os.path.getsize(model_file) / (1024*1024):.1f} MB)\n"
+                f"[{datetime.now().isoformat()}] mmproj: {model_def['mmproj']} ({'present' if mmproj_ok else 'MISSING'})\n"
+                f"[{datetime.now().isoformat()}] MTP: {model_def.get('mtp_file') or 'none'}\n"
+                f"[{datetime.now().isoformat()}] Command: {' '.join(args)}\n"
+                f"[{datetime.now().isoformat()}] Log file: {log_path}\n"
+                f"[{datetime.now().isoformat()}] ==========================================================\n"
+            )
+            self._log_fh.write(banner)
+            self._log_fh.flush()
 
         try:
             self._process = subprocess.Popen(
@@ -782,22 +877,17 @@ class LocalLLMServer:
                 text=True,
                 bufsize=1,
             )
-            logger.info(f"Process started: PID={self._process.pid}")
+            self._process_start_time = time.time()
+            self._log_event("process_started", {"pid": self._process.pid, "start_time": datetime.now().isoformat()})
 
             # Store log file handle for writing during runtime
-            self._log_path = log_path
             self._log_fh = log_fh
 
-            # Write startup banner to log file
-            if self._log_fh:
-                self._log_fh.write(
-                    f"[{datetime.now().isoformat()}] === Starting llama-server with {model_def['display']} (PID={self._process.pid}) ===\n"
-                )
-                self._log_fh.flush()
         except Exception as e:
             if log_fh:
-                log_fh.write(f"[ERROR] Failed to start server: {e}\n")
+                log_fh.write(f"[{datetime.now().isoformat()}] [ERROR] Failed to start server: {e}\n")
                 log_fh.close()
+            self._log_event("process_start_failed", {"error": str(e)})
             with self._lock:
                 self._status = "error"
             return {"status": "error", "message": f"Failed to start server: {e}"}
@@ -819,6 +909,12 @@ class LocalLLMServer:
             self._status = "running"
             self._port = port
 
+        self._log_event("server_running", {
+            "model": model_def["display"],
+            "port": port,
+            "backend": gpu_label,
+            "pid": self._process.pid,
+        })
         logger.info(f"Local LLM server started on port {port} with {model_def['display']} (backend={gpu_label})")
         return {"status": "started", "message": f"Server started with {model_def['display']} on port {port}"}
 
@@ -831,19 +927,23 @@ class LocalLLMServer:
                 else:
                     return {"status": self._status, "message": f"Server is not running (status: {self._status})."}
 
-        logger.info("Stopping local LLM server...")
+        self._log_event("stop_requested")
         with self._lock:
             self._status = "stopping"
 
         if self._process and self._process.poll() is None:
             try:
+                self._log_event("stopping_process", {"pid": self._process.pid, "method": "terminate"})
                 self._process.terminate()
-                self._process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                logger.warning("Server didn't stop gracefully, killing...")
-                self._process.kill()
-                self._process.wait()
+                try:
+                    self._process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    self._log_event("process_timeout", {"pid": self._process.pid, "timeout_s": 10})
+                    self._log_event("killing_process", {"pid": self._process.pid, "method": "kill"})
+                    self._process.kill()
+                    self._process.wait()
             except Exception as e:
+                self._log_event("stop_error", {"error": str(e)})
                 logger.error(f"Error stopping server: {e}")
 
         # Close the log file handle
@@ -863,6 +963,7 @@ class LocalLLMServer:
             self._process = None
             self._model_def = None
 
+        self._log_event("server_stopped")
         logger.info("Local LLM server stopped.")
         return {"status": "stopped", "message": "Server stopped."}
 
@@ -974,31 +1075,98 @@ class LocalLLMServer:
                         pass
 
     def _read_stdout(self, stream):
-        """Read stdout line by line and push to the log queue and file."""
+        """Read stdout line by line and push to the log queue and file.
+
+        Also classifies each line for structured logging:
+        - llama-server init/hardware lines
+        - HTTP request/response lines
+        - KV-cache / performance lines
+        - Error/warning lines
+        - Regular inference output
+        """
+        line_count = 0
         try:
             for line in stream:
+                line_count += 1
                 stripped = line.rstrip("\n")
-                self._log_queue.put(stripped)
-                # Also write to the date-stamped log file
+
+                # Classify the line for structured logging
+                tag = "STDOUT"
+                detail = None
+                s_lower = stripped.lower()
+                if "error" in s_lower or "failed" in s_lower:
+                    tag = "ERROR"
+                elif "warning" in s_lower or "warn" in s_lower:
+                    tag = "WARN"
+                elif "llama server" in s_lower or "loading model" in s_lower:
+                    tag = "INIT"
+                elif "kv self  slot" in s_lower or "kv cache" in s_lower:
+                    tag = "KV"
+                elif "perf" in s_lower or "tokens" in s_lower or "eval" in s_lower:
+                    tag = "PERF"
+                elif "http" in s_lower or "request" in s_lower or "recv" in s_lower:
+                    tag = "HTTP"
+                elif "speculative" in s_lower or "draft" in s_lower:
+                    tag = "SPEC"
+                elif "gpu" in s_lower or "metal" in s_lower or "cuda" in s_lower:
+                    tag = "GPU"
+                elif "abort" in s_lower or "segfault" in s_lower or "coredump" in s_lower:
+                    tag = "CRASH"
+
+                entry = f"[{datetime.now().isoformat()}] [{tag}] {stripped}"
+                self._log_queue.put(entry)
                 if self._log_fh:
                     try:
-                        self._log_fh.write(stripped + "\n")
+                        self._log_fh.write(entry + "\n")
                         self._log_fh.flush()
                     except Exception:
                         pass
+
+            # Log reader reached EOF — process may have exited
+            self._log_event("stdout_eof", {"lines_read": line_count})
+
         except Exception as e:
             self._log_queue.put(f"[ERROR] Log reader stopped: {e}")
             if self._log_fh:
                 try:
-                    self._log_fh.write(f"[ERROR] Log reader stopped: {e}\n")
+                    self._log_fh.write(f"[{datetime.now().isoformat()}] [ERROR] Log reader stopped: {e}\n")
                     self._log_fh.flush()
                 except Exception:
                     pass
 
     def _monitor_process(self, proc):
         """Monitor the server process and update status on exit."""
-        proc.wait()
-        rc = proc.returncode
+        try:
+            proc.wait()
+        except Exception as e:
+            self._log_event("monitor_wait_error", {"error": str(e)})
+            rc = -1
+        else:
+            rc = proc.returncode
+
+        # Determine exit reason
+        if rc is None:
+            exit_reason = "unknown"
+        elif rc == 0:
+            exit_reason = "normal"
+        elif rc < 0:
+            exit_reason = "signal"
+        else:
+            exit_reason = "error"
+
+        duration_s = 0
+        if self._process_start_time:
+            duration_s = round(time.time() - self._process_start_time, 1)
+
+        self._process_exit_code = rc
+        self._process_exit_reason = exit_reason
+        self._log_event("process_exited", {
+            "pid": proc.pid,
+            "returncode": rc,
+            "exit_reason": exit_reason,
+            "duration_s": duration_s,
+        })
+
         with self._lock:
             if self._status == "stopping":
                 self._status = "stopped"
@@ -1009,6 +1177,16 @@ class LocalLLMServer:
             self._process = None
         if rc != 0 and self._status == "error":
             logger.error(f"llama-server exited with code {rc}")
+            # Also write to the log file for visibility
+            if self._log_fh:
+                try:
+                    self._log_fh.write(
+                        f"[{datetime.now().isoformat()}] [EXIT] Process exited with code {rc} "
+                        f"(reason: {exit_reason}) after {duration_s}s\n"
+                    )
+                    self._log_fh.flush()
+                except Exception:
+                    pass
 
 
 # Singleton

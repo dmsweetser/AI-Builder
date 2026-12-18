@@ -1969,14 +1969,69 @@ def api_llm_server_validate():
 
 @app.route("/api/llm-server/log", methods=["GET"])
 def api_llm_server_log():
-    """Return all lines from the date-stamped log file (for UI polling)."""
+    """Return all lines from the log file (for UI polling)."""
     from agent_engine.local_llm_server import get_server
     srv = get_server()
 
-    # Read ALL lines from the date-stamped log file
+    # Read ALL lines from the log file
     lines = srv.get_all_log_lines(9999)
 
     return jsonify({"lines": lines})
+
+
+@app.route("/api/llm-server/diagnostics", methods=["GET"])
+def api_llm_server_diagnostics():
+    """Return structured diagnostics for the LLM server session."""
+    from agent_engine.local_llm_server import get_server, _model_dir
+    srv = get_server()
+
+    # Gather process info
+    proc_info = {}
+    if srv._process is not None:
+        if srv._process.poll() is None:
+            proc_info = {
+                "alive": True,
+                "pid": srv._process.pid,
+                "uptime_s": round(time.time() - (srv._process_start_time or 0), 1),
+            }
+        else:
+            proc_info = {
+                "alive": False,
+                "pid": srv._process.pid,
+                "exit_code": srv._process_exit_code,
+                "exit_reason": srv._process_exit_reason,
+            }
+
+    # Gather model file info
+    model_info = {}
+    if srv._model_def:
+        model_dir = _model_dir(srv._model_def)
+        model_file = os.path.join(model_dir, srv._model_def["file"])
+        model_info = {
+            "model_key": srv._model_def["key"],
+            "display": srv._model_def["display"],
+            "model_file": model_file,
+            "model_exists": os.path.isfile(model_file),
+            "model_size_mb": round(os.path.getsize(model_file) / (1024*1024), 1) if os.path.isfile(model_file) else None,
+            "mmproj": srv._model_def["mmproj"],
+            "mmproj_exists": os.path.isfile(os.path.join(model_dir, srv._model_def["mmproj"])),
+            "mtp": srv._model_def.get("mtp_file"),
+            "context": srv._model_def["context"],
+            "batch_size": srv._model_def["batch_size"],
+            "cache_k": srv._model_def["cache_k"],
+            "cache_v": srv._model_def["cache_v"],
+        }
+
+    return jsonify({
+        "status": srv.status,
+        "model": srv.model,
+        "port": srv.port,
+        "process": proc_info,
+        "model_files": model_info,
+        "diagnostics": srv._start_diagnostics,
+        "lifecycle_events": srv._lifecycle_events,
+        "log_file": srv._log_path,
+    })
 
 
 @app.route("/api/llm-server/model", methods=["POST"])
