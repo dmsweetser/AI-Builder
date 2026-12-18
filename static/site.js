@@ -68,10 +68,7 @@ async function initUI() {
         if (activePanel) {
             const panelId = activePanel.id;
             if (panelId === 'projects-panel' || panelId === 'project-details-panel') renderProjects();
-            else if (panelId === 'chat-panel') loadChats();
-            else if (panelId === 'kb-panel') {
-                if (_kbCurrentDomain) loadKBEntries();
-            }
+             else if (panelId === 'chat-panel') loadChats();
         }
     }, 1000);
 
