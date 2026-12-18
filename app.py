@@ -1952,47 +1952,31 @@ def api_llm_server_stop():
     return jsonify(result)
 
 
+@app.route("/api/llm-server/validate", methods=["POST"])
+def api_llm_server_validate():
+    """Validate that the llama-server starts successfully with a given model."""
+    data = request.json or {}
+    model_key = data.get("model", "")
+    if not model_key:
+        return jsonify({"error": "model key required"}), 400
+    from agent_engine.local_llm_server import get_server
+    srv = get_server()
+    result = srv.validate_model(model_key)
+    if result.get("success"):
+        return jsonify(result)
+    return jsonify(result), 400
+
+
 @app.route("/api/llm-server/log", methods=["GET"])
 def api_llm_server_log():
-    """Return recent server log lines (aggregate from disk + queue)."""
+    """Return all lines from the date-stamped log file (for UI polling)."""
     from agent_engine.local_llm_server import get_server
-    from agent_engine._paths import get_exe_dir
     srv = get_server()
 
-    # Get lines from the live queue
-    queue_lines = srv.get_log_lines(200)
+    # Read ALL lines from the date-stamped log file
+    lines = srv.get_all_log_lines(9999)
 
-    # Also read the persisted log file for aggregate history
-    log_dir = os.path.join(get_exe_dir(), "aib_instance", "llm_server_logs")
-    log_path = os.path.join(log_dir, "server.log")
-    disk_lines = []
-    if os.path.isfile(log_path):
-        try:
-            with open(log_path, "r", encoding="utf-8") as f:
-                disk_lines = f.readlines()
-                # Keep last 200 lines from disk
-                if len(disk_lines) > 200:
-                    disk_lines = disk_lines[-200:]
-                disk_lines = [l.rstrip("\n") for l in disk_lines]
-        except Exception:
-            pass
-
-    # Combine: disk lines first, then any new lines from the live queue that aren't already in disk
-    combined = disk_lines[:]
-    queue_set = set(queue_lines)
-    for line in queue_lines:
-        if line not in queue_set or line not in disk_lines:
-            combined.append(line)
-
-    # De-duplicate while preserving order
-    seen = set()
-    unique = []
-    for line in combined:
-        if line not in seen:
-            seen.add(line)
-            unique.append(line)
-
-    return jsonify({"lines": unique[-400:]})  # cap at 400 lines total
+    return jsonify({"lines": lines})
 
 
 @app.route("/api/llm-server/model", methods=["POST"])

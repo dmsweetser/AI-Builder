@@ -144,8 +144,7 @@ body {
     text-shadow: 1px 1px 0 #000;
     margin-bottom: 8px;
     padding: 8px 0;
-    border-bottom: 2px solid var(--mc-border);
-    letter-spacing: 2px;
+    letter-spacing: 1px;
     text-align: center;
     animation: moose-pulse 2s infinite ease-in-out;
     white-space: pre;
@@ -153,7 +152,8 @@ body {
     tab-size: 4;
     -moz-tab-size: 4;
     display: inline-block;
-    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
 }
 
 @keyframes moose-pulse {

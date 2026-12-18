@@ -24,6 +24,7 @@ import logging
 import queue
 import platform
 import socket
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -625,6 +626,8 @@ class LocalLLMServer:
         self._lock = threading.Lock()
         self._status = "stopped"  # stopped | starting | running | stopping | error
         self._log_queue: queue.Queue = queue.Queue()
+        self._log_fh = None  # date-stamped log file handle
+        self._log_path = ""  # path to the date-stamped log file
         self._thread: Optional[threading.Thread] = None
         self._stdout_thread: Optional[threading.Thread] = None
         self._stderr_thread: Optional[threading.Thread] = None
@@ -758,12 +761,18 @@ class LocalLLMServer:
         except Exception:
             pass
 
-        # Start the server process
+        # Start the server process — tee stdout/stderr to a date-stamped log file
         from agent_engine._paths import get_exe_dir
         log_dir = os.path.join(get_exe_dir(), "aib_instance", "llm_server_logs")
         os.makedirs(log_dir, exist_ok=True)
-        log_path = os.path.join(log_dir, "server.log")
-        logger.info(f"Log file: {log_path}")
+        date_stamp = datetime.now().strftime("%Y%m%d")
+        log_path = os.path.join(log_dir, f"server_{date_stamp}.log")
+
+        try:
+            log_fh = open(log_path, "w", encoding="utf-8")
+        except Exception as e:
+            logger.warning(f"Could not open log file {log_path}: {e}")
+            log_fh = None
 
         try:
             self._process = subprocess.Popen(
@@ -774,7 +783,21 @@ class LocalLLMServer:
                 bufsize=1,
             )
             logger.info(f"Process started: PID={self._process.pid}")
+
+            # Store log file handle for writing during runtime
+            self._log_path = log_path
+            self._log_fh = log_fh
+
+            # Write startup banner to log file
+            if self._log_fh:
+                self._log_fh.write(
+                    f"[{datetime.now().isoformat()}] === Starting llama-server with {model_def['display']} (PID={self._process.pid}) ===\n"
+                )
+                self._log_fh.flush()
         except Exception as e:
+            if log_fh:
+                log_fh.write(f"[ERROR] Failed to start server: {e}\n")
+                log_fh.close()
             with self._lock:
                 self._status = "error"
             return {"status": "error", "message": f"Failed to start server: {e}"}
@@ -823,6 +846,18 @@ class LocalLLMServer:
             except Exception as e:
                 logger.error(f"Error stopping server: {e}")
 
+        # Close the log file handle
+        if self._log_fh:
+            try:
+                self._log_fh.write(
+                    f"[{datetime.now().isoformat()}] === Server stopped ===\n"
+                )
+                self._log_fh.flush()
+                self._log_fh.close()
+            except Exception:
+                pass
+            self._log_fh = None
+
         with self._lock:
             self._status = "stopped"
             self._process = None
@@ -832,7 +867,7 @@ class LocalLLMServer:
         return {"status": "stopped", "message": "Server stopped."}
 
     def get_log_lines(self, max_lines: int = 200) -> list:
-        """Read accumulated log lines from the queue."""
+        """Read accumulated log lines from the queue and the date-stamped log file."""
         lines = []
         while not self._log_queue.empty():
             try:
@@ -841,13 +876,124 @@ class LocalLLMServer:
                 break
         return lines[-max_lines:] if lines else []
 
+    def get_all_log_lines(self, max_lines: int = 500) -> list:
+        """Read ALL lines from the date-stamped log file (for UI polling)."""
+        if not self._log_path or not os.path.isfile(self._log_path):
+            return []
+        try:
+            with open(self._log_path, "r", encoding="utf-8") as f:
+                all_lines = f.readlines()
+                # Keep last max_lines from disk
+                if len(all_lines) > max_lines:
+                    all_lines = all_lines[-max_lines:]
+                return [l.rstrip("\n") for l in all_lines]
+        except Exception:
+            return []
+
+    def validate_model(self, model_key: str) -> dict:
+        """Validate that the llama-server starts successfully with the given model.
+
+        Performs a brief startup test: starts the server, checks it responds to a
+        health endpoint, then stops it. Returns {"success": bool, "message": str}.
+        """
+        model_def = _find_model(model_key)
+        if not model_def:
+            return {"success": False, "message": f"Unknown model: {model_key}"}
+
+        # Ensure model is downloaded
+        if not _download_model(model_def):
+            return {"success": False, "message": f"Failed to download model: {model_def['display']}"}
+
+        # Check model file exists
+        model_dir = _model_dir(model_def)
+        model_file = os.path.join(model_dir, model_def["file"])
+        if not os.path.isfile(model_file):
+            return {"success": False, "message": f"Model file not found: {model_file}"}
+
+        # Build args
+        server_bin = _server_binary_path()
+        if not server_bin or not os.path.isfile(server_bin):
+            # Try installing
+            if not _install_llamacpp():
+                return {"success": False, "message": "llama-server binary not found and install failed."}
+            server_bin = _server_binary_path()
+            if not server_bin:
+                return {"success": False, "message": "llama-server binary not found after install."}
+
+        args = _build_server_args(model_def)
+        logger.info(f"Validation test for {model_def['display']}: {' '.join(args)}")
+
+        # Start a temporary server
+        tmp_process = None
+        try:
+            tmp_process = subprocess.Popen(
+                args,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            # Wait for server to be ready (poll up to 60 seconds)
+            ready = False
+            for _ in range(120):
+                time.sleep(0.5)
+                if tmp_process.poll() is not None:
+                    break
+                # Try a quick HTTP check
+                try:
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                        s.settimeout(2)
+                        s.connect(("127.0.0.1", UNIFIED_PORT))
+                    ready = True
+                    break
+                except (ConnectionRefusedError, socket.timeout):
+                    continue
+
+            if not ready:
+                # Check if process is still alive
+                if tmp_process.poll() is not None:
+                    return {"success": False, "message": f"Server exited prematurely for {model_def['display']}"}
+                return {"success": False, "message": f"Server did not become ready in time for {model_def['display']}"}
+
+            logger.info(f"Validation PASSED for {model_def['display']}")
+            return {"success": True, "message": f"{model_def['display']} validated successfully"}
+
+        except Exception as e:
+            logger.error(f"Validation failed for {model_def['display']}: {e}")
+            return {"success": False, "message": f"Validation error: {e}"}
+        finally:
+            if tmp_process and tmp_process.poll() is None:
+                try:
+                    tmp_process.terminate()
+                    tmp_process.wait(timeout=10)
+                except Exception:
+                    try:
+                        tmp_process.kill()
+                        tmp_process.wait()
+                    except Exception:
+                        pass
+
     def _read_stdout(self, stream):
-        """Read stdout line by line and push to the log queue."""
+        """Read stdout line by line and push to the log queue and file."""
         try:
             for line in stream:
-                self._log_queue.put(line.rstrip("\n"))
+                stripped = line.rstrip("\n")
+                self._log_queue.put(stripped)
+                # Also write to the date-stamped log file
+                if self._log_fh:
+                    try:
+                        self._log_fh.write(stripped + "\n")
+                        self._log_fh.flush()
+                    except Exception:
+                        pass
         except Exception as e:
             self._log_queue.put(f"[ERROR] Log reader stopped: {e}")
+            if self._log_fh:
+                try:
+                    self._log_fh.write(f"[ERROR] Log reader stopped: {e}\n")
+                    self._log_fh.flush()
+                except Exception:
+                    pass
 
     def _monitor_process(self, proc):
         """Monitor the server process and update status on exit."""

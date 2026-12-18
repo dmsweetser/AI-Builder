@@ -255,6 +255,7 @@
                         <div class="setting-row">
                             <div id="llm-server-controls" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                                 <button type="button" class="btn btn-primary" id="btn-llm-start" onclick="startLocalLLM()">START</button>
+                                <button type="button" class="btn btn-success" id="btn-llm-validate" onclick="validateLocalLLMModel()" style="display:none;">VALIDATE</button>
                                 <button type="button" class="btn btn-danger" id="btn-llm-stop" onclick="stopLocalLLM()" style="display:none;">STOP</button>
                                 <button type="button" class="btn btn-secondary" id="btn-llm-reset" onclick="resetLLMModel()" style="display:none;">RESET MODEL</button>
                                 <span id="llm-server-status" style="margin-left:12px;color:var(--text-muted);font-size:12px;">Not started</span>

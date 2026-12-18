@@ -803,6 +803,7 @@ function updateLocalLLMUI() {
         .then(function(r) { return r.json(); })
         .then(function(data) {
             var startBtn = document.getElementById('btn-llm-start');
+            var validateBtn = document.getElementById('btn-llm-validate');
             var stopBtn = document.getElementById('btn-llm-stop');
             var resetBtn = document.getElementById('btn-llm-reset');
             var statusEl = document.getElementById('llm-server-status');
@@ -812,6 +813,13 @@ function updateLocalLLMUI() {
             var modelName = document.getElementById('set-custom-model-name');
             var logPanel = document.getElementById('llm-log-panel');
             var logControls = document.getElementById('llm-log-controls');
+
+            // Show validate button when a model is selected (even if not running)
+            if (modelSel && modelSel.value) {
+                if (validateBtn) validateBtn.style.display = 'inline-block';
+            } else {
+                if (validateBtn) validateBtn.style.display = 'none';
+            }
 
             // Show reset button when a model is selected (even if not running)
             if (modelSel && modelSel.value) {
@@ -866,9 +874,20 @@ function updateLocalLLMUI() {
         });
 }
 
-// Poll the log endpoint and append to the inline log panel
+// Poll the log endpoint and update the inline log panel
 var _llmLogInterval = null;
 var _llmLogLastLines = [];
+var _llmUserScrolledUp = false;
+
+// Track whether the user has manually scrolled up in the log panel
+document.addEventListener('scroll', function(e) {
+    var logContent = document.getElementById('llm-log-content');
+    if (e.target === logContent && logContent) {
+        // User scrolled: check if they're near the bottom
+        var nearBottom = logContent.scrollHeight - logContent.scrollTop - logContent.clientHeight < 50;
+        _llmUserScrolledUp = !nearBottom;
+    }
+}, true);
 
 function startLLMLogPolling() {
     if (_llmLogInterval) clearInterval(_llmLogInterval);
@@ -881,8 +900,16 @@ function startLLMLogPolling() {
                 if (data.lines && data.lines.length > 0) {
                     var fullText = data.lines.join('\n');
                     if (content.textContent !== fullText) {
+                        // Check if user was already at bottom before update
+                        var wasAtBottom = content.scrollHeight - content.scrollTop - content.clientHeight < 30;
                         content.textContent = fullText;
-                        content.scrollTop = content.scrollHeight;
+                        // Auto-scroll only if user hasn't scrolled up AND was at bottom
+                        if (!_llmUserScrolledUp || wasAtBottom) {
+                            content.scrollTop = content.scrollHeight;
+                        } else {
+                            // Preserve scroll position when user scrolled up
+                            content.scrollTop = content.scrollHeight - content.clientHeight;
+                        }
                     }
                 }
             })
@@ -971,6 +998,55 @@ function stopLocalLLM() {
         .catch(function(err) {
             showNotification('Failed to stop: ' + err.message, 'error');
         });
+}
+
+function validateLocalLLMModel() {
+    var sel = document.getElementById('set-local-llm-model');
+    var modelKey = sel ? sel.value : '';
+    if (!modelKey) {
+        showNotification('Please select a model first.', 'warning');
+        return;
+    }
+
+    var validateBtn = document.getElementById('btn-llm-validate');
+    var statusEl = document.getElementById('llm-server-status');
+    var logPanel = document.getElementById('llm-log-panel');
+    var logContent = document.getElementById('llm-log-content');
+
+    // Show inline log panel
+    if (logPanel) logPanel.style.display = 'block';
+    if (logContent) logContent.textContent = '[INIT] Validating model: ' + (sel.options[sel.selectedIndex].text || modelKey) + '...\n';
+    validateBtn.textContent = 'VALIDATING...';
+    validateBtn.disabled = true;
+
+    fetch('/api/llm-server/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: modelKey })
+    })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+        if (data.success) {
+            validateBtn.textContent = 'VALIDATE';
+            validateBtn.disabled = false;
+            if (logContent) logContent.textContent += '[PASS] ' + data.message + '\n';
+            showNotification('Model validated successfully!', 'success');
+            if (statusEl) { statusEl.textContent = 'Validated ✓'; statusEl.style.color = 'var(--mc-emerald)'; }
+        } else {
+            validateBtn.textContent = 'VALIDATE';
+            validateBtn.disabled = false;
+            if (logContent) logContent.textContent += '[FAIL] ' + data.message + '\n';
+            showNotification('Validation failed: ' + data.message, 'error');
+            if (statusEl) { statusEl.textContent = 'Validation failed'; statusEl.style.color = 'var(--mc-nether)'; }
+        }
+    })
+    .catch(function(err) {
+        validateBtn.textContent = 'VALIDATE';
+        validateBtn.disabled = false;
+        if (logContent) logContent.textContent += '[ERROR] ' + err.message + '\n';
+        showNotification('Validation failed: ' + err.message, 'error');
+        if (statusEl) { statusEl.textContent = 'Validation error'; statusEl.style.color = 'var(--mc-nether)'; }
+    });
 }
 
 function downloadLLMLog() {
