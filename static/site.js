@@ -107,6 +107,10 @@ function showTab(tabName) {
     }
     if (tabName === 'chat') loadChats();
     if (tabName === 'kb') loadKBDomains();
+    if (tabName === 'logs') {
+        loadLogs();
+        populateLogSelectors();
+    }
 }
 // === Project Form Toggle ===
 function toggleCreateForm() {
@@ -1089,4 +1093,77 @@ function exportKB(format) {
     .catch(function(err) {
         showNotification('Export failed: ' + err.message, 'error');
     });
+}
+
+// ============================================================
+// Logs Tab
+// ============================================================
+var _logsCache = [];
+var _logsCacheType = '';
+
+function loadLogs() {
+    var sel = document.getElementById('log-type-select');
+    var type = sel ? sel.value : 'app';
+    var lines = document.getElementById('log-lines-input') ? document.getElementById('log-lines-input').value : 500;
+    var content = document.getElementById('logs-content');
+
+    if (!content) return;
+    content.textContent = 'Loading logs...';
+
+    var url = type === 'app'
+        ? '/api/logs?lines=' + encodeURIComponent(lines)
+        : '/api/logs/engine/' + encodeURIComponent(type) + '?lines=' + encodeURIComponent(lines);
+
+    fetch(url)
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            if (data.error) {
+                content.textContent = 'Error: ' + data.error;
+                return;
+            }
+            _logsCache = data.lines || [];
+            _logsCacheType = type;
+            content.textContent = (data.lines || []).join('\n') || '(no log entries)';
+            content.scrollTop = content.scrollHeight;
+        })
+        .catch(function(err) {
+            content.textContent = 'Failed to load logs: ' + err.message;
+        });
+}
+
+function populateLogSelectors() {
+    var sel = document.getElementById('log-type-select');
+    if (!sel) return;
+    // Keep the first option (App Log), add project IDs
+    var firstOpt = sel.options[0];
+    sel.innerHTML = '';
+    sel.appendChild(firstOpt);
+
+    // Fetch project list and add each as a log option
+    fetch('/api/projects')
+        .then(function(r) { return r.json(); })
+        .then(function(projects) {
+            projects.forEach(function(p) {
+                var opt = document.createElement('option');
+                opt.value = p.id;
+                opt.textContent = (p.name || p.id).substring(0, 30);
+                sel.appendChild(opt);
+            });
+        })
+        .catch(function() {});
+}
+
+function downloadLogs() {
+    if (!_logsCache.length) {
+        showNotification('No logs to download. Refresh first.', 'warning');
+        return;
+    }
+    var text = _logsCache.join('\n');
+    var blob = new Blob([text], {type: 'text/plain'});
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'ai_builder_' + _logsCacheType + '_' + new Date().toISOString().slice(0,10) + '.log';
+    a.click();
+    URL.revokeObjectURL(url);
 }

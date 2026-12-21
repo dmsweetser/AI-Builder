@@ -77,3 +77,27 @@ def get_app_dir() -> str:
             return parent
         candidate = parent
     return os.path.dirname(os.path.abspath(__file__))
+
+
+def get_aib_instance_dir() -> str:
+    """Public: path to aib_instance/ directory."""
+    return os.path.join(_get_exe_dir(), "aib_instance")
+
+
+def get_kb_dir() -> str:
+    """Public: path to aib_instance/kb/ (unified KB directory)."""
+    return os.path.join(get_aib_instance_dir(), "kb")
+
+
+def get_kb_exports_dir() -> str:
+    """Public: path to aib_instance/kb/exports/."""
+    d = os.path.join(get_kb_dir(), "exports")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def get_kb_artifacts_dir() -> str:
+    """Public: path to aib_instance/kb/artifacts/."""
+    d = os.path.join(get_kb_dir(), "artifacts")
+    os.makedirs(d, exist_ok=True)
+    return d

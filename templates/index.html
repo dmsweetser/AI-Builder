@@ -42,6 +42,9 @@
                 <button class="tab-btn" data-tab="kb" aria-selected="false" tabindex="-1">
                     <span class="nav-icon">🧠</span> Knowledge Base
                 </button>
+                <button class="tab-btn" data-tab="logs" aria-selected="false" tabindex="-1">
+                    <span class="nav-icon">📋</span> Logs
+                </button>
             </nav>
         </aside>
 
@@ -255,11 +258,28 @@
                         </select>
                         <button class="btn btn-secondary" onclick="exportKB('html')">EXPORT HTML</button>
                         <button class="btn btn-secondary" onclick="exportKB('confluence')">EXPORT CONFLUENCE</button>
+                        <button class="btn btn-info" onclick="exportKB('raw')">EXPORT RAW</button>
                     </div>
                 </div>
                 <div id="kb-content" class="kb-content">
                     <div class="loading">Select a domain to view knowledge base entries.</div>
                 </div>
+            </div>
+
+            <!-- Logs Panel -->
+            <div id="logs-panel" class="panel" role="tabpanel">
+                <div class="panel-header">
+                    <h2>Application Logs</h2>
+                    <div class="header-actions">
+                        <select id="log-type-select" onchange="loadLogs()">
+                            <option value="app">App Log</option>
+                        </select>
+                        <input type="number" id="log-lines-input" value="500" min="1" max="10000" style="width:80px;padding:4px;" placeholder="Lines">
+                        <button class="btn btn-secondary" onclick="loadLogs()">REFRESH</button>
+                        <button class="btn btn-secondary" onclick="downloadLogs()">DOWNLOAD</button>
+                    </div>
+                </div>
+                <div id="logs-content" class="logs-content" style="background:var(--mc-bg);padding:12px;font-family:monospace;font-size:11px;white-space:pre-wrap;overflow:auto;flex:1;min-height:400px;border:2px solid var(--mc-border);">Loading logs...</div>
             </div>
         </main>
     </div>

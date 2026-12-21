@@ -1543,6 +1543,9 @@ class AgentEngine:
                         self.messages = ctx_mgr.trim_messages_to_context(
                             self.messages, _max_ctx_tokens, keep_last=6
                         )
+                        self.logger.info(
+                            f"Context trimmed: {len(self.messages)} messages remaining"
+                        )
 
                     # Pre-call deterministic cleanup: if context still exceeds
                     # the budget after trimming, aggressively remove older messages

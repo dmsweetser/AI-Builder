@@ -64,6 +64,27 @@ os.makedirs(PROJECTS_DIR, exist_ok=True)
 CHATS_DIR = os.path.join(_AIB_INSTANCE, "chats")
 SETTINGS_FILE = os.path.join(_AIB_INSTANCE, "settings.json")
 
+# --- App-wide logger ---
+_APP_LOG_DIR = os.path.join(_AIB_INSTANCE, "logs")
+os.makedirs(_APP_LOG_DIR, exist_ok=True)
+_APP_LOG_FILE = os.path.join(_APP_LOG_DIR, "app.log")
+
+# Create the app-wide logger (separate from per-engine loggers)
+app_logger = logging.getLogger("ai_builder")
+app_logger.setLevel(logging.INFO)
+app_logger.handlers = []
+app_logger.propagate = False
+
+# File handler — all requests, responses, errors, significant events
+_fh = logging.FileHandler(_APP_LOG_FILE)
+_fh.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+app_logger.addHandler(_fh)
+
+# Stream handler for console output
+_sh = logging.StreamHandler()
+_sh.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+app_logger.addHandler(_sh)
+
 # --- Global State (Thread-Safe) ---
 # Per-project concurrency guard — single engine per project.
 _project_locks: Dict[str, threading.Lock] = {}  # RLock instances (broad type for compat)
@@ -291,6 +312,7 @@ def api_get_project(pid):
 
 @app.route("/api/projects", methods=["POST"])
 def api_create_project():
+    app_logger.info(f"CREATE_PROJECT request: name={request.json.get('name', '') if request.is_json else 'N/A'}")
     with _project_lock:
         projects = load_projects()
         pid = str(uuid.uuid4())
@@ -298,10 +320,12 @@ def api_create_project():
         data = request.get_json(silent=True) or request.form.to_dict()
         name = data.get("name", "")
         if not name:
+            app_logger.warning(f"CREATE_PROJECT failed: no name provided")
             return jsonify({"error": "Project name is required"}), 400
 
         root_directory = data.get("rootDirectory", "")
         if not root_directory:
+            app_logger.warning(f"CREATE_PROJECT failed: no rootDirectory for '{name}'")
             return jsonify({"error": "Root directory is required"}), 400
 
         output_dir = os.path.join(_AIB_INSTANCE, pid, "output")
@@ -381,14 +405,16 @@ def api_unarchive_project(pid):
 
 @app.route("/api/projects/<pid>/run", methods=["POST"])
 def api_run_project(pid):
-    """Run a project — the single entry point for execution."""
+    app_logger.info(f"RUN_PROJECT pid={pid}")
     project, projects = get_project(pid)
     if not project:
+        app_logger.warning(f"RUN_PROJECT failed: project not found pid={pid}")
         return jsonify({"error": "Project not found"}), 404
 
     # Guard: reject if project is already running
     is_running, _ = get_concurrent_job_info(pid)
     if is_running:
+        app_logger.warning(f"RUN_PROJECT failed: already running pid={pid}")
         return jsonify({"error": "Project is already running"}), 409
 
     output_dir = project.get("output_dir", os.path.join(_AIB_INSTANCE, pid, "output"))
@@ -460,6 +486,7 @@ def api_stop_project(pid):
 def _run_engine_for_project(project_config: Dict[str, Any], output_dir: str):
     """Run the agent engine for a project in the background."""
     pid = project_config["id"]
+    app_logger.info(f"ENGINE_START pid={pid} root_dir={project_config.get('rootDirectory', '')} instructions={project_config.get('instructions', '')[:200]}...")
     proj_lock = _get_project_lock(pid)
 
     # Signal that this thread is about to acquire the lock
@@ -488,6 +515,7 @@ def _run_engine_for_project(project_config: Dict[str, Any], output_dir: str):
             project_config, output_dir=output_dir,
             stop_event=engine_stop, terminated_event=terminated_event,
         )
+        app_logger.info(f"ENGINE_COMPLETE pid={pid} status={result.get('status', 'unknown')} steps={result.get('steps', 0)} summary={result.get('summary', '')[:200]}...")
 
         project, _ = get_project(pid)
         if project:
@@ -497,6 +525,7 @@ def _run_engine_for_project(project_config: Dict[str, Any], output_dir: str):
             save_project(project)
     except Exception as e:
         logging.error(f"Engine failed for project {pid}: {e}", exc_info=True)
+        app_logger.error(f"ENGINE_ERROR pid={pid} error={e}")
         project, _ = get_project(pid)
         if project:
             project["status"] = "error"
@@ -821,6 +850,7 @@ def api_save_settings():
     data = request.json
     if not data:
         return jsonify({"error": "No settings data provided"}), 400
+    app_logger.info(f"SETTINGS_SAVE keys={list(data.keys())}")
 
     current = load_settings()
     for key, value in data.items():
@@ -948,10 +978,10 @@ def _run_engine_in_background(project_config, output_dir, step_callback=None, st
 
 @app.route("/api/agent/inject", methods=["POST"])
 def api_agent_inject():
-    """Inject live instructions into a running project, or start a continuation for idle projects."""
     data = request.json
     project_id = data.get("project_id")
     instruction = data.get("instruction", "")
+    app_logger.info(f"INJECT pid={project_id} instruction={instruction[:200]}...")
 
     if not project_id or not instruction:
         return jsonify({"error": "project_id and instruction required"}), 400
@@ -1180,8 +1210,10 @@ def api_agent_inject():
                     save_project(project)
 
                 logging.info(f"Engine continuation completed: {result.get('status', 'unknown')}")
+                app_logger.info(f"ENGINE_CONTINUATION_COMPLETE project_id={project_id} status={result.get('status', 'unknown')}")
             except Exception as e:
                 logging.error(f"Engine continuation failed: {e}", exc_info=True)
+                app_logger.error(f"ENGINE_CONTINUATION_ERROR project_id={project_id} error={e}")
             finally:
                 with _running_engines_lock:
                     _running_engines.pop(project_id, None)
@@ -1344,8 +1376,10 @@ def api_agent_inject():
                 save_project(project)
 
             logging.info(f"Engine continuation completed: {result.get('status', 'unknown')}")
+            app_logger.info(f"ENGINE_RESUME_COMPLETE project_id={project_id} status={result.get('status', 'unknown')}")
         except Exception as e:
             logging.error(f"Engine continuation failed: {e}", exc_info=True)
+            app_logger.error(f"ENGINE_RESUME_ERROR project_id={project_id} error={e}")
         finally:
             with _running_engines_lock:
                 _running_engines.pop(project_id, None)
@@ -1600,8 +1634,8 @@ _KB_EXPORTS_DIR = None
 def _get_kb_exports_dir():
     global _KB_EXPORTS_DIR
     if _KB_EXPORTS_DIR is None:
-        _KB_EXPORTS_DIR = os.path.join(_AIB_INSTANCE, "kb_exports")
-        os.makedirs(_KB_EXPORTS_DIR, exist_ok=True)
+        from agent_engine._paths import get_kb_exports_dir
+        _KB_EXPORTS_DIR = get_kb_exports_dir()
     return _KB_EXPORTS_DIR
 
 @app.route("/api/kb/domains", methods=["GET"])
@@ -1642,6 +1676,7 @@ def api_kb_entries():
     data = request.get_json(silent=True) or (request.args.to_dict() if request.method == "GET" else {})
     domain = data.get("domain", "")
     project_id = data.get("project_id", "")
+    include_raw = data.get("include_raw", "false").lower() == "true"
     if not domain or not project_id:
         return jsonify({"error": "domain and project_id required"}), 400
 
@@ -1681,7 +1716,7 @@ def api_kb_entries():
         with open(fpath, "r", encoding="utf-8") as f:
             text = f.read()
         fm, body = _parse_frontmatter(text)
-        entries.append({
+        entry = {
             "filename": fname,
             "title": fm.get("title", fname),
             "type": fm.get("type", "fact"),
@@ -1689,18 +1724,24 @@ def api_kb_entries():
             "created": fm.get("created", ""),
             "updated": fm.get("updated", ""),
             "content": body,
-        })
+        }
+        if include_raw:
+            # Also include the full original text (frontmatter + body)
+            entry["raw"] = text
+        entries.append(entry)
 
     return jsonify({"map": map_entry, "entries": entries, "parent_domain": parent_domain})
 
 @app.route("/api/kb/export", methods=["POST"])
 def api_kb_export():
-    """Export the KB to HTML, PDF, or Confluence markdown."""
+    """Export the KB to HTML, PDF, Confluence, or RAW markdown."""
     data = request.get_json(silent=True) or {}
     domain = data.get("domain", "")
     project_id = data.get("project_id", "")
     fmt = data.get("format", "html")
+    app_logger.info(f"KB_EXPORT domain={domain} format={fmt}")
     if not domain or not project_id:
+        app_logger.warning(f"KB_EXPORT failed: domain or project_id missing")
         return jsonify({"error": "domain and project_id required"}), 400
 
     # Instance-level KB only
@@ -1708,6 +1749,7 @@ def api_kb_export():
     kb_base = _get_kb_base_path()
     d = os.path.join(kb_base, domain)
     if not os.path.isdir(d):
+        app_logger.warning(f"KB_EXPORT failed: domain dir not found {d}")
         return jsonify({"error": "Domain not found"}), 404
 
     # Read all entries
@@ -1741,6 +1783,7 @@ def api_kb_export():
         fpath = os.path.join(export_dir, f"kb_{domain}_{ts}.html")
         with open(fpath, "w", encoding="utf-8") as f:
             f.write(content)
+        app_logger.info(f"KB_EXPORT html saved: {fpath}")
         return jsonify({"status": "exported", "format": "html", "path": fpath})
 
     elif fmt == "confluence":
@@ -1750,8 +1793,35 @@ def api_kb_export():
         fpath = os.path.join(export_dir, f"kb_{domain}_{ts}.txt")
         with open(fpath, "w", encoding="utf-8") as f:
             f.write(content)
+        app_logger.info(f"KB_EXPORT confluence saved: {fpath}")
         return jsonify({"status": "exported", "format": "confluence", "path": fpath})
 
+    elif fmt == "raw":
+        # Export ALL raw markdown entries with full frontmatter, no transformation
+        export_dir = _get_kb_exports_dir()
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        fpath = os.path.join(export_dir, f"kb_{domain}_{ts}_raw.md")
+        with open(fpath, "w", encoding="utf-8") as f:
+            f.write(f"# Knowledge Base Export — {domain.title()}\n")
+            f.write(f"# Format: RAW (full markdown with frontmatter)\n")
+            f.write(f"# Exported: {datetime.now().isoformat()}\n")
+            f.write(f"# Entries: {len(entries)}\n\n")
+            # Write raw file contents from disk to preserve everything exactly
+            for fname in sorted(os.listdir(d)):
+                if not fname.endswith(".md") or fname.startswith("_"):
+                    continue
+                raw_path = os.path.join(d, fname)
+                with open(raw_path, "r", encoding="utf-8") as rf:
+                    raw_content = rf.read()
+                f.write(f"\n{'='*60}\n")
+                f.write(f"## {fname}\n")
+                f.write(f"{'='*60}\n\n")
+                f.write(raw_content)
+                f.write("\n\n")
+        app_logger.info(f"KB_EXPORT raw saved: {fpath}")
+        return jsonify({"status": "exported", "format": "raw", "path": fpath})
+
+    app_logger.warning(f"KB_EXPORT failed: unknown format {fmt}")
     return jsonify({"error": f"Unknown format: {fmt}"}), 400
 
 def _export_html(domain: str, map_entry: Optional[dict], entries: list) -> str:
@@ -1904,8 +1974,84 @@ def _md_inline(text: str) -> str:
 @app.route("/kb_exports/<path:filename>", methods=["GET"])
 def api_serve_kb_export(filename):
     """Serve a KB export file."""
+    app_logger.info(f"SERVE_EXPORT filename={filename}")
     export_dir = _get_kb_exports_dir()
     return send_from_directory(export_dir, filename)
+
+
+# --- Routes: App Logs ---
+@app.route("/api/logs", methods=["GET"])
+def api_get_app_logs():
+    """Return the last N lines of the app-wide log file."""
+    lines = int(request.args.get("lines", 500))
+    lines = min(max(lines, 1), 10000)  # clamp 1-10000
+    try:
+        if os.path.exists(_APP_LOG_FILE):
+            with open(_APP_LOG_FILE, "r", encoding="utf-8") as f:
+                all_lines = f.readlines()
+            tail = all_lines[-lines:]
+            return jsonify({"lines": [l.rstrip("\n") for l in tail], "total_lines": len(all_lines)})
+        return jsonify({"lines": [], "total_lines": 0})
+    except Exception as e:
+        app_logger.error(f"LOGS error: {e}")
+        return jsonify({"error": str(e), "lines": [], "total_lines": 0}), 500
+
+
+@app.route("/api/logs/engine/<job_id>", methods=["GET"])
+def api_get_engine_log(job_id):
+    """Return the last N lines of a specific engine's log file."""
+    lines = int(request.args.get("lines", 500))
+    lines = min(max(lines, 1), 10000)
+    try:
+        # Search for the engine's temp log or archived log.txt
+        log_path = None
+        # Check current output dirs
+        for pid_dir in os.listdir(_AIB_INSTANCE):
+            pid_path = os.path.join(_AIB_INSTANCE, pid_dir)
+            if not os.path.isdir(pid_path):
+                continue
+            for subdir_name in ["output", "tools"]:
+                subdir = os.path.join(pid_path, subdir_name)
+                if not os.path.isdir(subdir):
+                    continue
+                for fname in os.listdir(subdir):
+                    fpath = os.path.join(subdir, fname)
+                    if os.path.isfile(fpath) and (fname == "log.txt" or (fname.startswith(".log_") and fname.endswith(".tmp"))):
+                        # Check if this log belongs to our job_id
+                        with open(fpath, "r", encoding="utf-8") as lf:
+                            first_lines = "".join(lf.readlines()[:5])
+                        if job_id in first_lines or job_id in fpath:
+                            log_path = fpath
+                            break
+                if log_path:
+                    break
+            if log_path:
+                break
+        # Also check archive dirs
+        if not log_path:
+            for pid_dir in os.listdir(_AIB_INSTANCE):
+                pid_path = os.path.join(_AIB_INSTANCE, pid_dir)
+                if not os.path.isdir(pid_path):
+                    continue
+                for archive_name in os.listdir(pid_path):
+                    archive_path = os.path.join(pid_path, archive_name)
+                    if not archive_name.startswith("archive_") or not os.path.isdir(archive_path):
+                        continue
+                    log_candidate = os.path.join(archive_path, "log.txt")
+                    if os.path.isfile(log_candidate) and job_id in log_candidate:
+                        log_path = log_candidate
+                        break
+                if log_path:
+                    break
+        if not log_path:
+            return jsonify({"lines": [], "total_lines": 0, "note": f"No engine log found for job_id={job_id}"})
+        with open(log_path, "r", encoding="utf-8") as f:
+            all_lines = f.readlines()
+        tail = all_lines[-lines:]
+        return jsonify({"lines": [l.rstrip("\n") for l in tail], "total_lines": len(all_lines), "log_path": log_path})
+    except Exception as e:
+        app_logger.error(f"ENGINE_LOG error for {job_id}: {e}")
+        return jsonify({"error": str(e), "lines": [], "total_lines": 0}), 500
 
 
 # --- Routes: Project Steps & Status ---

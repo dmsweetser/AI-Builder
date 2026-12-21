@@ -83,17 +83,17 @@ def _persist_step_history_as_artifact(domain: str) -> str:
 
     Reads steps.jsonl from the active output directory (the last project's
     output_dir under aib_instance/<pid>/output/), zips it with a timestamp,
-    and saves it under aib_instance/kb_artifacts/.
+    and saves it under aib_instance/kb/artifacts/.
 
     Returns the artifact file path, or empty string on failure.
     """
     try:
-        exe_dir = get_exe_dir()
-        artifacts_dir = os.path.join(exe_dir, "aib_instance", "kb_artifacts")
+        from agent_engine._paths import get_kb_artifacts_dir
+        artifacts_dir = get_kb_artifacts_dir()
         os.makedirs(artifacts_dir, exist_ok=True)
 
         # Walk all project output dirs to find steps.jsonl files
-        aib_instance = os.path.join(exe_dir, "aib_instance")
+        aib_instance = os.path.join(get_exe_dir(), "aib_instance")
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         artifact_name = f"kb_artifact_{domain}_{ts}.zip"
         artifact_path = os.path.join(artifacts_dir, artifact_name)
