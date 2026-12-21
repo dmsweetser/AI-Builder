@@ -1079,16 +1079,11 @@ function exportKB(format) {
             showNotification('Export failed: ' + data.error, 'error');
             return;
         }
-        if (data.status === 'html_ready') {
-            // Open in new tab for PDF print
-            window.open(data.print_url, '_blank');
-        } else {
-            // Download the file
-            var a = document.createElement('a');
-            a.href = '/kb_exports/' + data.path.split('/').pop();
-            a.download = data.path.split('/').pop();
-            a.click();
-        }
+        // Download the file
+        var a = document.createElement('a');
+        a.href = '/kb_exports/' + data.path.split('/').pop();
+        a.download = data.path.split('/').pop();
+        a.click();
         showNotification('KB exported as ' + format.toUpperCase() + '.', 'success');
     })
     .catch(function(err) {

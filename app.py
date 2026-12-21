@@ -1752,16 +1752,6 @@ def api_kb_export():
             f.write(content)
         return jsonify({"status": "exported", "format": "confluence", "path": fpath})
 
-    elif fmt == "pdf":
-        # Generate HTML, then return a flag for the UI to trigger PDF print
-        content = _export_html(domain, map_entry, entries)
-        export_dir = _get_kb_exports_dir()
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fpath = os.path.join(export_dir, f"kb_{domain}_{ts}.html")
-        with open(fpath, "w", encoding="utf-8") as f:
-            f.write(content)
-        return jsonify({"status": "html_ready", "format": "pdf", "path": fpath, "print_url": f"/kb_exports/{os.path.basename(fpath)}"})
-
     return jsonify({"error": f"Unknown format: {fmt}"}), 400
 
 def _export_html(domain: str, map_entry: Optional[dict], entries: list) -> str:
@@ -1868,7 +1858,7 @@ def _md_to_html(text: str) -> str:
                 in_code = True
             continue
         if in_code:
-            html_lines.append(_esc(line))
+            html_lines.append(line)
             continue
         if stripped.startswith("### "):
             html_lines.append(f"<h4>{_esc(stripped[4:])}</h4>")
@@ -1888,9 +1878,26 @@ def _md_to_html(text: str) -> str:
 
 def _md_inline(text: str) -> str:
     """Convert inline Markdown (bold, italic, code)."""
-    text = text.replace("`", "&lt;/code&gt;&lt;code&gt;")  # rough code
-    text = text.replace("**", "")  # rough bold
-    return _esc(text)
+    # Escape HTML first
+    text = _esc(text)
+    # Then handle inline code — backtick-wrapped text becomes <code>...</code>
+    parts = []
+    last = 0
+    i = 0
+    while i < len(text):
+        if text[i] == '`' and (i == 0 or text[i-1] != '\\'):
+            end = text.find('`', i + 1)
+            if end != -1:
+                parts.append(text[last:i])
+                parts.append('<code>')
+                parts.append(text[i+1:end])
+                parts.append('</code>')
+                last = end + 1
+                i = end + 1
+                continue
+        i += 1
+    parts.append(text[last:])
+    return ''.join(parts)
 
 
 # --- Routes: KB Exports serving ---
