@@ -1076,6 +1076,9 @@ class TestTaskCompletedKBGate(unittest.TestCase):
             from agent_engine import get_job_state_repo
             repo = get_job_state_repo()
             repo.create(job_id=job_id, project_id="", output_dir=tmpdir)
+            # Pre-populate a kb_update_map call so the first gate passes,
+            # leaving the second gate (kb_write/kb_update) to fire.
+            repo.append_step(job_id, {"tool": "kb_update_map", "params": {"domain": "test", "content": "map"}})
             tool = TaskCompletedTool(tmpdir, job_id=job_id)
             r = tool.execute({"summary": "Done"})
             self.assertFalse(r.success)
@@ -1614,7 +1617,7 @@ class TestRespondToUserNoTruncation(unittest.TestCase):
     def test_respond_to_user_not_in_truncation_filter(self):
         with open(os.path.join(os.path.dirname(__file__), '..', 'agent_engine', 'engine.py')) as f:
             content = f.read()
-        self.assertIn('tool_name not in ("respond_to_user", "request_user_input", "read_full_file")', content)
+        self.assertIn('tool_name not in ("respond_to_user", "request_user_input")', content)
 
 
 # ====================================================================

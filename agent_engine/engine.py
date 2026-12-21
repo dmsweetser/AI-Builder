@@ -133,6 +133,7 @@ class LLMClient:
     MAX_RETRIES = 3
     BASE_DELAY = 2.0  # seconds
     MAX_CALL_TIME = 7200  # seconds - hard timeout per LLM call
+    MIN_CALL_INTERVAL = 1.0  # seconds — minimum delay between LLM calls to avoid 429 rate limits
 
     def __init__(self, audit_dir: Optional[str] = None, stop_event=None,
                  terminated_event=None):
@@ -141,6 +142,7 @@ class LLMClient:
         self.was_runaway = False
         self._stop_event = stop_event  # Optional: signal to abort mid-stream
         self._terminated_event = terminated_event  # Optional: stronger abort signal
+        self._last_call_time: Optional[float] = None  # timestamp of last LLM call
         if self._audit_dir:
             os.makedirs(self._audit_dir, exist_ok=True)
 
@@ -193,6 +195,16 @@ class LLMClient:
           - 'raw_request': the full request JSON (truncated to 3000 chars)
           - 'raw_response': the full response text (truncated to 2000 chars)
         """
+        # --- LLM call pacing: enforce minimum interval to avoid 429 rate limits ---
+        now = time.time()
+        if self._last_call_time is not None:
+            elapsed = now - self._last_call_time
+            if elapsed < self.MIN_CALL_INTERVAL:
+                delay = self.MIN_CALL_INTERVAL - elapsed
+                logging.debug(f"LLM pacing: waiting {delay:.1f}s (last call {elapsed:.1f}s ago)")
+                _time.sleep(delay)
+        self._last_call_time = time.time()
+
         import ssl
 
         endpoint_url = EngineConfig.get_custom_endpoint_url()
@@ -1510,10 +1522,13 @@ class AgentEngine:
                 # then strict user/assistant alternation. Auto-fix any issues.
                 self._audit_conversation_history()
 
-                # Context trimming: if max_context_tokens is set and we're
-                # approaching the limit, trim low-value messages (tool
-                # results, directory listings) while keeping the last N
-                # messages verbatim.
+                # Context trimming: if max_context_tokens is set, proactively
+                # trim low-value messages before each LLM call to prevent
+                # context overflow. Two stages:
+                #   Stage 1 (40% threshold): standard trim with keep_last=6
+                #   Stage 2 (still over budget): aggressive trim with keep_last=10
+                #   Stage 3 (still over budget): final aggressive trim with keep_last=15
+                #       + system reminder that context was truncated
                 _max_ctx_tokens = EngineConfig.get_max_context_tokens()
                 if _max_ctx_tokens > 0:
                     _ctx_usage = ctx_mgr.estimate_context_usage(
@@ -1528,6 +1543,40 @@ class AgentEngine:
                         self.messages = ctx_mgr.trim_messages_to_context(
                             self.messages, _max_ctx_tokens, keep_last=6
                         )
+
+                    # Pre-call deterministic cleanup: if context still exceeds
+                    # the budget after trimming, aggressively remove older messages
+                    # to guarantee the LLM call won't fail due to token overflow.
+                    _current_tokens = ctx_mgr.total_context_tokens(self.messages)
+                    if _current_tokens > _max_ctx_tokens:
+                        self.logger.warning(
+                            f"Context still exceeds budget ({_current_tokens}/{_max_ctx_tokens} tokens) "
+                            f"after trimming — performing aggressive cleanup."
+                        )
+                        self.messages = ctx_mgr.trim_excess_context(
+                            self.messages, _max_ctx_tokens, keep_last=10
+                        )
+
+                        # Re-check: if STILL over, do one more aggressive pass
+                        _current_tokens = ctx_mgr.total_context_tokens(self.messages)
+                        if _current_tokens > _max_ctx_tokens:
+                            self.logger.warning(
+                                f"Context still exceeds budget ({_current_tokens}/{_max_ctx_tokens} tokens) "
+                                f"after aggressive cleanup — final pass."
+                            )
+                            self.messages = ctx_mgr.trim_excess_context(
+                                self.messages, _max_ctx_tokens, keep_last=15
+                            )
+                            # Add a system reminder so the LLM knows prior context was truncated
+                            self.messages.append({
+                                "role": "system",
+                                "content": (
+                                    "NOTE: Your prior conversation history has been trimmed to save context space. "
+                                    "Some older tool results and file contents were replaced with summaries. "
+                                    "If you need to re-read a file that was truncated, use read_file (not read_full_file) "
+                                    "with a 'line_range' parameter to read specific sections."
+                                ),
+                            })
                 try:
                     msg_summary = f"{sum(1 for m in self.messages if m['role']=='system')}S/{sum(1 for m in self.messages if m['role']=='user')}U/{sum(1 for m in self.messages if m['role']=='assistant')}A"
                     self.logger.info(f"Calling LLM with {len(self.messages)} messages ({msg_summary})")

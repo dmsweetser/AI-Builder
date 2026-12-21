@@ -50,9 +50,18 @@ LOW_VALUE_TOOLS = {
     "read_file",
 }
 
+# Tools that can produce very large results and should be aggressively trimmed.
+HIGH_VOLUME_TOOLS = {
+    "read_full_file",
+    "decompile_jar",
+}
+
 # Threshold: a tool result shorter than this is considered "small" and
 # eligible for summarisation during trimming.
 SMALL_RESULT_THRESHOLD = 5000
+
+# Threshold for "very large" results that should be trimmed more aggressively.
+LARGE_RESULT_THRESHOLD = 20000
 
 
 def _is_system_message(msg: Dict[str, Any]) -> bool:
@@ -95,13 +104,47 @@ def _extract_tool_name_from_content(content: str) -> Optional[str]:
     m = re.search(r'\[TOOL_RESULT for ([^\]]+)\]', content)
     if m:
         return m.group(1)
-    # Match "[TOOL_RESULT]\n{...tool...}"
+    # Match "[TOOL_RESULT]\n{...tool...}" — the JSON may be on the next line(s)
+    # Try parsing the whole content as JSON first (some callers wrap the entire tool result in JSON)
     try:
-        obj = json.loads(content.split('\n', 1)[0].replace('[TOOL_RESULT]', '').strip())
+        obj = json.loads(content.strip())
         if isinstance(obj, dict) and 'tool' in obj:
             return obj['tool']
     except (json.JSONDecodeError, IndexError, ValueError):
         pass
+    # Try finding a JSON object embedded in the content
+    json_start = content.find('{')
+    if json_start >= 0:
+        try:
+            # Find the matching closing brace
+            depth = 0
+            in_string = False
+            escape = False
+            for i in range(json_start, len(content)):
+                ch = content[i]
+                if in_string:
+                    if escape:
+                        escape = False
+                        continue
+                    if ch == '\\':
+                        escape = True
+                        continue
+                    if ch == '"':
+                        in_string = False
+                else:
+                    if ch == '"':
+                        in_string = True
+                    elif ch == '{':
+                        depth += 1
+                    elif ch == '}':
+                        depth -= 1
+                        if depth == 0:
+                            obj = json.loads(content[json_start:i+1])
+                            if isinstance(obj, dict) and 'tool' in obj:
+                                return obj['tool']
+                            break
+        except (json.JSONDecodeError, IndexError, ValueError):
+            pass
     return None
 
 
@@ -124,27 +167,17 @@ def score_message(msg: Dict[str, Any], index: int, total: int) -> float:
 
     Scoring:
     - System messages: 100 (never trim)
-    - User messages (instructions, user input, continuation): 90
+    - User messages with instructions/continuation: 90
+    - User messages that are tool results: 10-55 depending on tool
     - Assistant messages (LLM reasoning): 80
     - task_completed results: 70
     - Tool results (low value): 20-40 depending on size
-    - Tool results (high value): 50
     - Old messages get a small penalty
     """
     if _is_system_message(msg):
         return 100.0
-    if _is_user_message(msg):
-        content = msg.get("content", "")
-        # User messages with task instructions, continuation, or system reminders are high value
-        if any(kw in content for kw in ["TASK INSTRUCTIONS", "CONTINUATION", "NEW USER INSTRUCTION",
-                                         "PENDING TOOL APPROVAL", "USER RESPONSE",
-                                         "REMINDER", "COMPLETION"]):
-            return 90.0
-        return 75.0
-    if _is_assistant_message(msg):
-        return 80.0
 
-    # Tool result messages
+    # Tool results are wrapped in user messages — check first
     is_result, _ = _is_tool_result(msg)
     if is_result:
         tool_name = _extract_tool_name_from_content(msg.get("content", "")) or ""
@@ -161,6 +194,13 @@ def score_message(msg: Dict[str, Any], index: int, total: int) -> float:
         if "check_syntax" in tool_name:
             return 50.0
 
+        # High-volume tools (read_full_file, decompile_jar) — aggressive penalty
+        if tool_name in HIGH_VOLUME_TOOLS:
+            base = 10.0 if content_len > LARGE_RESULT_THRESHOLD else 15.0
+            if _is_old_message(msg, index, total):
+                base -= 5.0
+            return base
+
         # Low-value tools
         if tool_name in LOW_VALUE_TOOLS:
             base = 20.0 if content_len < SMALL_RESULT_THRESHOLD else 35.0
@@ -171,12 +211,24 @@ def score_message(msg: Dict[str, Any], index: int, total: int) -> float:
         # Default tool result
         return 40.0
 
+    if _is_user_message(msg):
+        content = msg.get("content", "")
+        # User messages with task instructions, continuation, or system reminders are high value
+        if any(kw in content for kw in ["TASK INSTRUCTIONS", "CONTINUATION", "NEW USER INSTRUCTION",
+                                         "PENDING TOOL APPROVAL", "USER RESPONSE",
+                                         "REMINDER", "COMPLETION"]):
+            return 90.0
+        return 75.0
+    if _is_assistant_message(msg):
+        return 80.0
+
     return 50.0  # Fallback
 
 
 # ---------------------------------------------------------------------------
 # Trimming
 # ---------------------------------------------------------------------------
+
 
 def trim_messages_to_context(
     messages: List[Dict[str, Any]],
@@ -278,6 +330,76 @@ def trim_messages_to_context(
     return messages
 
 
+def trim_excess_context(
+    messages: List[Dict[str, Any]],
+    max_tokens: int,
+    keep_last: int = 10,
+) -> List[Dict[str, Any]]:
+    """Aggressively trim messages to fit within budget.
+
+    Like trim_messages_to_context but always trims (even if under budget)
+    to aggressively reduce context size. Used as a pre-call safety net
+    when context is dangerously large.
+
+    This specifically targets high-volume tool results (read_full_file,
+    decompile_jar) which are the biggest context consumers.
+    """
+    if max_tokens <= 0:
+        return messages
+
+    if len(messages) <= 2:
+        return messages
+
+    # Always keep system prompt and last N messages
+    system_idx = 0 if messages and messages[0].get("role") == "system" else -1
+    keep_indices = set()
+
+    if system_idx >= 0:
+        keep_indices.add(system_idx)
+
+    # Keep last N messages
+    keep_count = min(keep_last, len(messages))
+    for i in range(len(messages) - keep_count, len(messages)):
+        keep_indices.add(i)
+
+    # Score and sort all non-kept messages
+    scored = []
+    for i, msg in enumerate(messages):
+        if i in keep_indices:
+            continue
+        s = score_message(msg, i, len(messages))
+        scored.append((i, s, msg))
+
+    scored.sort(key=lambda x: x[1])
+
+    # Remove lowest-scoring messages until under budget
+    for idx, score, msg in scored:
+        if total_context_tokens(messages) <= max_tokens:
+            break
+
+        content = msg.get("content", "")
+        tool_name = _extract_tool_name_from_content(content) or ""
+
+        if _is_tool_result(msg)[0] and tool_name:
+            messages[idx] = {
+                "role": "user",
+                "content": f"[TRIMMED: {tool_name} result was removed to save context]",
+            }
+        else:
+            pass  # mark for removal below
+
+    remove_indices = set()
+    for idx, score, msg in scored:
+        content = msg.get("content", "")
+        tool_name = _extract_tool_name_from_content(content) or ""
+        if not (_is_tool_result(msg)[0] and tool_name):
+            remove_indices.add(idx)
+
+    messages = [m for i, m in enumerate(messages) if i not in remove_indices]
+
+    return messages
+
+
 def estimate_context_usage(
     messages: List[Dict[str, Any]],
     max_tokens: int,
@@ -289,7 +411,7 @@ def estimate_context_usage(
     - max_tokens: the budget
     - usage_percent: percentage of budget used (0-100)
     - message_count: number of messages
-    - is_over_half: True if usage exceeds 50%
+    - is_over_half: True if usage exceeds 40% (trigger point for trimming)
     - recommended_action: string suggestion
     """
     if max_tokens <= 0:
@@ -304,13 +426,14 @@ def estimate_context_usage(
 
     total = total_context_tokens(messages)
     pct = (total / max_tokens) * 100 if max_tokens > 0 else 0
-    over_half = pct >= 50
+    # Trigger trimming at 40% (was 50%) to give the LLM more room before overflow
+    over_half = pct >= 40
     over_80 = pct >= 80
 
     if over_80:
-        action = "CRITICAL: Context is near overflow. Consider trimming."
+        action = "CRITICAL: Context is near overflow. Trimming is active."
     elif over_half:
-        action = "WARNING: Context is growing. Trimming may be needed soon."
+        action = "WARNING: Context is growing. Trimming is active."
     else:
         action = "Context usage is within acceptable range."
 

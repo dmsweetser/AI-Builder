@@ -23,8 +23,8 @@ def _format_lines_with_numbers(content: str) -> str:
 class ReadFullFileTool(BaseTool):
     name = "read_full_file"
     description = (
-        "Read the full contents of a file with line numbers, NO truncation. "
-        "Returns the ENTIRE file content. "
+        "Read the full contents of a file with line numbers. "
+        "Returns the ENTIRE file content without truncation. "
         "Use this when the file is critical to your task and you need the complete content "
         "to make correct editing or analysis decisions. This is more efficient than read_file "
         "(which may truncate at 10000 chars) for small-to-medium files. "
