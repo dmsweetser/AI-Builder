@@ -231,7 +231,7 @@ set "MODEL_DIR=%~dp0models\Ministral-3-14B-Instruct-2512-Q4_K_M"
 set "MM="
 if exist "%MODEL_DIR%\mmproj-F16.gguf" set "MM=--mmproj "%MODEL_DIR%\mmproj-F16.gguf""
 echo [llama_server] Starting llama-server (Ministral-3-14B)...
-llama-server -m "%MODEL_DIR%\Ministral-3-14B-Instruct-2512-Q4_K_M.gguf" !MM! --alias ministral --jinja --flash-attn on -c 262144 -n -1 --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 512 --ubatch-size 512 --temp 0.7 --top-p 0.8 --top-k 30 --host 0.0.0.0 --port 8080 !GPU!
+llama-server -m "%MODEL_DIR%\Ministral-3-14B-Instruct-2512-Q4_K_M.gguf" !MM! --alias ministral --jinja --reasoning-budget 0 --reasoning off --chat-template-kwargs '{"enable_thinking":false}' --flash-attn on -c 262144 -n -1 --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 512 --ubatch-size 512 --temp 0.7 --top-p 0.8 --top-k 30 --host 0.0.0.0 --port 8080 !GPU!
 exit /b
 
 :start_devstral
@@ -239,7 +239,7 @@ set "MODEL_DIR=%~dp0models\Devstral-Small-2-24B-Instruct-2512-Q4_K_M"
 set "MM="
 if exist "%MODEL_DIR%\mmproj-F32.gguf" set "MM=--mmproj "%MODEL_DIR%\mmproj-F32.gguf""
 echo [llama_server] Starting llama-server (Devstral-Small-2-24B)...
-llama-server -m "%MODEL_DIR%\Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf" !MM! --alias devstral --jinja --flash-attn on -c 262144 -n -1 --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 1024 --ubatch-size 1024 --temp 0.7 --top-p 0.85 --top-k 40 --host 0.0.0.0 --port 8080 !GPU!
+llama-server -m "%MODEL_DIR%\Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf" !MM! --alias devstral --jinja --reasoning-budget 0 --reasoning off --chat-template-kwargs '{"enable_thinking":false}' --flash-attn on -c 262144 -n -1 --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 1024 --ubatch-size 1024 --temp 0.7 --top-p 0.85 --top-k 40 --host 0.0.0.0 --port 8080 !GPU!
 exit /b
 
 :start_gemma4
@@ -249,7 +249,7 @@ if exist "%MODEL_DIR%\mmproj-F32.gguf" set "MM=--mmproj "%MODEL_DIR%\mmproj-F32.
 set "MTP="
 if exist "%MODEL_DIR%\mtp-gemma-4-26B-A4B-it.gguf" set "MTP=--spec-type draft-mtp --spec-draft-model "%MODEL_DIR%\mtp-gemma-4-26B-A4B-it.gguf""
 echo [llama_server] Starting llama-server (Gemma-4-26B-A4B)...
-llama-server -m "%MODEL_DIR%\gemma-4-26B-A4B-it-UD-Q4_K_M.gguf" !MM! !MTP! --alias gemma4 --jinja --flash-attn on -c 262144 -n -1 --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 1024 --ubatch-size 1024 --temp 0.7 --top-p 0.9 --top-k 50 --host 0.0.0.0 --port 8080 !GPU!
+llama-server -m "%MODEL_DIR%\gemma-4-26B-A4B-it-UD-Q4_K_M.gguf" !MM! !MTP! --alias gemma4 --jinja --reasoning-budget 0 --reasoning off --chat-template-kwargs '{"enable_thinking":false}' --flash-attn on -c 262144 -n -1 --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 1024 --ubatch-size 1024 --temp 0.7 --top-p 0.9 --top-k 50 --host 0.0.0.0 --port 8080 !GPU!
 exit /b
 
 :start_gemma4_small
@@ -257,7 +257,7 @@ set "MODEL_DIR=%~dp0models\gemma-4-E4B-it-Q4_K_M"
 set "MM="
 if exist "%MODEL_DIR%\mmproj-F16.gguf" set "MM=--mmproj "%MODEL_DIR%\mmproj-F16.gguf""
 echo [llama_server] Starting llama-server (Gemma-4-E4B-it)...
-llama-server -m "%MODEL_DIR%\gemma-4-E4B-it-Q4_K_M.gguf" !MM! --alias gemma4_small --jinja --flash-attn on -c 131072 -n -1 --cache-type-k q4_0 --cache-type-v q4_0 --batch-size 256 --ubatch-size 256 --temp 0.7 --top-p 0.8 --top-k 25 --host 0.0.0.0 --port 8080 !GPU!
+llama-server -m "%MODEL_DIR%\gemma-4-E4B-it-Q4_K_M.gguf" !MM! --alias gemma4_small --jinja --reasoning-budget 0 --reasoning off --chat-template-kwargs '{"enable_thinking":false}' --flash-attn on -c 131072 -n -1 --cache-type-k q4_0 --cache-type-v q4_0 --batch-size 256 --ubatch-size 256 --temp 0.7 --top-p 0.8 --top-k 25 --host 0.0.0.0 --port 8080 !GPU!
 exit /b
 
 :start_gemma4_e2b
@@ -265,7 +265,7 @@ set "MODEL_DIR=%~dp0models\gemma-4-E2B-it-Q4_K_M"
 set "MM="
 if exist "%MODEL_DIR%\mmproj-F16.gguf" set "MM=--mmproj "%MODEL_DIR%\mmproj-F16.gguf""
 echo [llama_server] Starting llama-server (Gemma-4-E2B-it)...
-llama-server -m "%MODEL_DIR%\gemma-4-E2B-it-Q4_K_M.gguf" !MM! --alias gemma4_e2b --jinja --flash-attn on -c 131072 -n -1 --cache-type-k q4_0 --cache-type-v q4_0 --batch-size 256 --ubatch-size 256 --temp 1.0 --top-p 0.95 --top-k 64 --host 0.0.0.0 --port 8080 !GPU!
+llama-server -m "%MODEL_DIR%\gemma-4-E2B-it-Q4_K_M.gguf" !MM! --alias gemma4_e2b --jinja --reasoning-budget 0 --reasoning off --chat-template-kwargs '{"enable_thinking":false}' --flash-attn on -c 131072 -n -1 --cache-type-k q4_0 --cache-type-v q4_0 --batch-size 256 --ubatch-size 256 --temp 1.0 --top-p 0.95 --top-k 64 --host 0.0.0.0 --port 8080 !GPU!
 exit /b
 
 :start_qwen36
@@ -275,5 +275,5 @@ if exist "%MODEL_DIR%\mmproj-F32.gguf" set "MM=--mmproj "%MODEL_DIR%\mmproj-F32.
 set "MTP="
 if exist "%MODEL_DIR%\Qwen3.6-35B-A3B-MTP-draft.gguf" set "MTP=--spec-type draft-mtp --spec-draft-model "%MODEL_DIR%\Qwen3.6-35B-A3B-MTP-draft.gguf""
 echo [llama_server] Starting llama-server (Qwen3.6-35B-A3B)...
-llama-server -m "%MODEL_DIR%\Qwen3.6-35B-A3B-UD-IQ4_XS.gguf" !MM! !MTP! --alias qwen36 --jinja --flash-attn on -c 262144 -n -1 --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 512 --ubatch-size 512 --temp 0.7 --top-p 0.9 --top-k 50 --host 0.0.0.0 --port 8080 !GPU!
+llama-server -m "%MODEL_DIR%\Qwen3.6-35B-A3B-UD-IQ4_XS.gguf" !MM! !MTP! --alias qwen36 --jinja --reasoning-budget 0 --reasoning off --chat-template-kwargs '{"enable_thinking":false}' --flash-attn on -c 262144 -n -1 --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 512 --ubatch-size 512 --temp 0.7 --top-p 0.9 --top-k 50 --host 0.0.0.0 --port 8080 !GPU!
 exit /b
