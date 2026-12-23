@@ -74,15 +74,22 @@ class EditFileTool(BaseTool):
         total_lines = len(original_lines)
 
         # Validate line ranges against file size
-        if ls > total_lines:
-            return ToolResult(False, "", error=f"line_start={ls} is beyond the file's {total_lines} lines. Re-read the file to see current line numbers.")
-        if le > total_lines:
-            return ToolResult(False, "", error=f"line_end={le} exceeds the file's {total_lines} lines. Re-read the file to see current line numbers.")
+        if ls > total_lines + 1:
+            return ToolResult(False, "", error=f"line_start={ls} is beyond the file's {total_lines + 1} lines. Re-read the file to see current line numbers.")
+        if le > total_lines + 1:
+            return ToolResult(False, "", error=f"line_end={le} is beyond the file's {total_lines + 1} lines. Use line_end={total_lines + 1} to append.")
 
         # Apply the edit (bottom-to-top order; only one revision)
         content_lines = list(original_lines)
         start_idx = ls - 1
         end_idx = le  # exclusive in 0-indexed
+
+        if ls == total_lines + 1:
+            start_idx = total_lines
+            end_idx = total_lines
+        
+        if le == total_lines + 1:
+            end_idx = total_lines
 
         new_lines = content.splitlines(keepends=True)
         if new_lines and not new_lines[-1].endswith('\n') and new_lines[-1]:

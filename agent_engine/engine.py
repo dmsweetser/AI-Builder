@@ -2038,10 +2038,9 @@ class AgentEngine:
                         ),
                     })
                 else:
-                    # Append the raw response as-is so the LLM can see its own output
                     self.messages.append({
                         "role": "assistant",
-                        "content": response,
+                        "content": "[MESSAGE WAS REDACTED]",
                     })
                     # Format reminder — tell the LLM how to call tools
                     self.messages.append({

@@ -420,6 +420,9 @@ start_server() {
           --spec-type draft-mtp --spec-draft-model "$model_dir/mtp-gemma-4-26B-A4B-it.gguf" \
           --alias "$key" \
           --jinja \
+          --reasoning-budget 0 \
+          --reasoning off \
+          --chat-template-kwargs '{"enable_thinking":false}' \
           --flash-attn on \
           -c "$(model_context "$key")" \
           -n "$(model_npredict "$key")" \
@@ -440,6 +443,9 @@ start_server() {
           ${mmproj_args[@]+"${mmproj_args[@]}"} \
           --alias "$key" \
           --jinja \
+          --reasoning-budget 0 \
+          --reasoning off \
+          --chat-template-kwargs '{"enable_thinking":false}' \
           --flash-attn on \
           -c "$(model_context "$key")" \
           -n "$(model_npredict "$key")" \
@@ -465,6 +471,9 @@ start_server() {
           --spec-type draft-mtp --spec-draft-model "$model_dir/Qwen3.6-35B-A3B-MTP-draft.gguf" \
           --alias "$key" \
           --jinja \
+          --reasoning-budget 0 \
+          --reasoning off \
+          --chat-template-kwargs '{"enable_thinking":false}' \
           --flash-attn on \
           -c "$(model_context "$key")" \
           -n "$(model_npredict "$key")" \
@@ -485,6 +494,9 @@ start_server() {
           ${mmproj_args[@]+"${mmproj_args[@]}"} \
           --alias "$key" \
           --jinja \
+          --reasoning-budget 0 \
+          --reasoning off \
+          --chat-template-kwargs '{"enable_thinking":false}' \
           --flash-attn on \
           -c "$(model_context "$key")" \
           -n "$(model_npredict "$key")" \
@@ -507,6 +519,9 @@ start_server() {
         ${mmproj_args[@]+"${mmproj_args[@]}"} \
         --alias "$key" \
         --jinja \
+        --reasoning-budget 0 \
+        --reasoning off \
+        --chat-template-kwargs '{"enable_thinking":false}' \
         --flash-attn on \
         -c "$(model_context "$key")" \
         -n "$(model_npredict "$key")" \
