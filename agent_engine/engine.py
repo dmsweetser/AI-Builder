@@ -87,7 +87,7 @@ def _has_complete_json_object(text: str) -> bool:
 # emitting a tool-call marker, the response is truncated and the engine will
 # retry on the next loop iteration (the format reminder will be re-sent).
 # ---------------------------------------------------------------------------
-_RUNAWAY_CHAR_THRESHOLD = 5000
+_RUNAWAY_CHAR_THRESHOLD = 500
 
 
 # ---------------------------------------------------------------------------
@@ -877,7 +877,7 @@ def build_user_prompt(instructions: str, context: str = "") -> str:
 
 CRITICAL INSTRUCTIONS:
 1. You MUST use a tool call to take action. Do NOT just talk about what you will do.
-2. Your FIRST action MUST be: list_directory with path="."
+2. Your FIRST action MUST be: `kb_query` to check for any existing knowledge or mental maps. If no relevant domain is found, fallback to `list_directory` with `path='.'`.
 3. Do NOT use task_completed until you have actually used tools and gathered information.
 4. Your ENTIRE response must be ONLY a JSON object. No other text.
 5. Format your tool call EXACTLY like this example:
@@ -887,7 +887,7 @@ CRITICAL INSTRUCTIONS:
   "path": "."
 }}
 
-STEP 1: Use list_directory to explore the project structure. Do NOT use task_completed yet - you must take action first."""
+STEP 1: Use `kb_query` to check for domain knowledge, then `list_directory` to explore the project structure if needed. Do NOT use task_completed yet - you must take action first."""
     if context:
         prompt += f"\n\nRELEVANT CONTEXT:\n{context}"
     return prompt
