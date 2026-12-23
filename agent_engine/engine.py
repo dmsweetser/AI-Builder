@@ -1524,17 +1524,14 @@ class AgentEngine:
 
                 # Context trimming: if max_context_tokens is set, proactively
                 # trim low-value messages before each LLM call to prevent
-                # context overflow. Two stages:
-                #   Stage 1 (40% threshold): standard trim with keep_last=6
-                #   Stage 2 (still over budget): aggressive trim with keep_last=10
-                #   Stage 3 (still over budget): final aggressive trim with keep_last=15
-                #       + system reminder that context was truncated
+                # context overflow.
+
                 _max_ctx_tokens = EngineConfig.get_max_context_tokens()
                 if _max_ctx_tokens > 0:
                     _ctx_usage = ctx_mgr.estimate_context_usage(
                         self.messages, _max_ctx_tokens
                     )
-                    if _ctx_usage["is_over_half"]:
+                    if _ctx_usage["needs_trimming"]:
                         self.logger.info(
                             f"Context usage at {_ctx_usage['usage_percent']}% "
                             f"({_ctx_usage['total_tokens']}/{_max_ctx_tokens} tokens). "
@@ -1547,39 +1544,6 @@ class AgentEngine:
                             f"Context trimmed: {len(self.messages)} messages remaining"
                         )
 
-                    # Pre-call deterministic cleanup: if context still exceeds
-                    # the budget after trimming, aggressively remove older messages
-                    # to guarantee the LLM call won't fail due to token overflow.
-                    _current_tokens = ctx_mgr.total_context_tokens(self.messages)
-                    if _current_tokens > _max_ctx_tokens:
-                        self.logger.warning(
-                            f"Context still exceeds budget ({_current_tokens}/{_max_ctx_tokens} tokens) "
-                            f"after trimming — performing aggressive cleanup."
-                        )
-                        self.messages = ctx_mgr.trim_excess_context(
-                            self.messages, _max_ctx_tokens, keep_last=10
-                        )
-
-                        # Re-check: if STILL over, do one more aggressive pass
-                        _current_tokens = ctx_mgr.total_context_tokens(self.messages)
-                        if _current_tokens > _max_ctx_tokens:
-                            self.logger.warning(
-                                f"Context still exceeds budget ({_current_tokens}/{_max_ctx_tokens} tokens) "
-                                f"after aggressive cleanup — final pass."
-                            )
-                            self.messages = ctx_mgr.trim_excess_context(
-                                self.messages, _max_ctx_tokens, keep_last=15
-                            )
-                            # Add a system reminder so the LLM knows prior context was truncated
-                            self.messages.append({
-                                "role": "system",
-                                "content": (
-                                    "NOTE: Your prior conversation history has been trimmed to save context space. "
-                                    "Some older tool results and file contents were replaced with summaries. "
-                                    "If you need to re-read a file that was truncated, use read_file (not read_full_file) "
-                                    "with a 'line_range' parameter to read specific sections."
-                                ),
-                            })
                 try:
                     msg_summary = f"{sum(1 for m in self.messages if m['role']=='system')}S/{sum(1 for m in self.messages if m['role']=='user')}U/{sum(1 for m in self.messages if m['role']=='assistant')}A"
                     self.logger.info(f"Calling LLM with {len(self.messages)} messages ({msg_summary})")
@@ -2063,13 +2027,14 @@ class AgentEngine:
                         "content": (
                             "Your previous response was cut off — you produced more than "
                             f"{_RUNAWAY_CHAR_THRESHOLD} characters without emitting a tool call. "
-                            "The system truncated your response. Please restart with a concise "
-                            "tool call using this exact JSON format:\n"
+                            "The system truncated your response. You MUST output a tool call using this exact JSON format:\n"
                             '{{\n'
-                            '  "tool": "list_directory",\n'
-                            '  "path": ".\n'
+                            '  "tool": "<tool_name>",\n'
+                            '  "<param_key>": "<param_value>",\n'
+                            '  "rationale": "optional explanation"\n'
                             '}}\n'
-                            "Keep your response short and output ONLY the tool call."
+                            "All parameters go at the top level \u2014 no \"params\" wrapper. "
+                            "Please use a tool call to continue."
                         ),
                     })
                 else:

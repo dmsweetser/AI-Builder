@@ -411,7 +411,7 @@ def estimate_context_usage(
     - max_tokens: the budget
     - usage_percent: percentage of budget used (0-100)
     - message_count: number of messages
-    - is_over_half: True if usage exceeds 40% (trigger point for trimming)
+    - needs_trimming: True if usage exceeds a threshold
     - recommended_action: string suggestion
     """
     if max_tokens <= 0:
@@ -420,19 +420,16 @@ def estimate_context_usage(
             "max_tokens": max_tokens,
             "usage_percent": 0,
             "message_count": len(messages),
-            "is_over_half": False,
+            "needs_trimming": False,
             "recommended_action": "Context budget is unlimited.",
         }
 
     total = total_context_tokens(messages)
     pct = (total / max_tokens) * 100 if max_tokens > 0 else 0
     # Trigger trimming at 40% (was 50%) to give the LLM more room before overflow
-    over_half = pct >= 40
-    over_80 = pct >= 80
+    needs_trimming = pct >= 80
 
-    if over_80:
-        action = "CRITICAL: Context is near overflow. Trimming is active."
-    elif over_half:
+    if needs_trimming:
         action = "WARNING: Context is growing. Trimming is active."
     else:
         action = "Context usage is within acceptable range."
@@ -442,6 +439,6 @@ def estimate_context_usage(
         "max_tokens": max_tokens,
         "usage_percent": round(pct, 1),
         "message_count": len(messages),
-        "is_over_half": over_half,
+        "needs_trimming": needs_trimming,
         "recommended_action": action,
     }
