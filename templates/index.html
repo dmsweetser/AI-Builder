@@ -16,20 +16,14 @@
                 <h1>AI BUILDER</h1>
             </div>
             <nav class="sidebar-nav" role="navigation" aria-label="Main navigation">
-                <pre id="moose">
- ___            ___
- \   \          /   \
- \___ \        /   __/
-  \   \      /    __/
-  \___\______/  __/
-     \_       _/
-       | @ @  \_
-|
-     _/     /\
-      /o)  (o/\ \_
-    \_____/ /
-      \____/
-                </pre>
+                <pre id="slug">
+     _____
+   /      \
+  |       |  oo
+   \_____/  --
+    \_____/ 
+     '-----'
+     </pre>
                 <button class="tab-btn active" data-tab="projects" aria-selected="true" tabindex="0">
                     <span class="nav-icon">📁</span> Projects
                 </button>
@@ -252,13 +246,16 @@
             <div id="kb-panel" class="panel" role="tabpanel">
                 <div class="panel-header">
                     <h2>Knowledge Base</h2>
-                    <div class="header-actions">
+                    <div class="header-actions" style="flex-wrap:wrap;gap:4px;">
                         <select id="kb-domain-select" onchange="loadKBEntries()">
                             <option value="">Select domain...</option>
                         </select>
                         <button class="btn btn-secondary" onclick="exportKB('html')">EXPORT HTML</button>
                         <button class="btn btn-secondary" onclick="exportKB('confluence')">EXPORT CONFLUENCE</button>
                         <button class="btn btn-info" onclick="exportKB('raw')">EXPORT RAW</button>
+                        <button class="btn btn-secondary" onclick="exportAllKB('html')">EXPORT ALL HTML</button>
+                        <button class="btn btn-secondary" onclick="exportAllKB('raw')">EXPORT ALL RAW</button>
+                        <button class="btn btn-secondary" id="kb-show-archived-btn" onclick="toggleKBArchived()">SHOW ARCHIVED</button>
                     </div>
                 </div>
                 <div id="kb-content" class="kb-content">

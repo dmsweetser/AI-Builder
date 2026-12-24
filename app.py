@@ -1677,6 +1677,7 @@ def api_kb_entries():
     domain = data.get("domain", "")
     project_id = data.get("project_id", "")
     include_raw = data.get("include_raw", "false").lower() == "true"
+    show_archived = data.get("show_archived", "false").lower() == "true"
     if not domain or not project_id:
         return jsonify({"error": "domain and project_id required"}), 400
 
@@ -1712,6 +1713,9 @@ def api_kb_entries():
     for fname in sorted(os.listdir(d)):
         if not fname.endswith(".md") or fname.startswith("_"):
             continue
+        # Skip archived entries unless show_archived
+        if fname.startswith("archived_") and not show_archived:
+            continue
         fpath = os.path.join(d, fname)
         with open(fpath, "r", encoding="utf-8") as f:
             text = f.read()
@@ -1724,9 +1728,9 @@ def api_kb_entries():
             "created": fm.get("created", ""),
             "updated": fm.get("updated", ""),
             "content": body,
+            "status": "archived" if fname.startswith("archived_") else "active",
         }
         if include_raw:
-            # Also include the full original text (frontmatter + body)
             entry["raw"] = text
         entries.append(entry)
 
@@ -1734,81 +1738,156 @@ def api_kb_entries():
 
 @app.route("/api/kb/export", methods=["POST"])
 def api_kb_export():
-    """Export the KB to HTML, PDF, Confluence, or RAW markdown."""
+    """Export the KB to HTML, PDF, Confluence, or RAW markdown.
+    
+    Formats: html, confluence, raw, all_html, all_confluence, all_raw
+    'all_*' formats export every domain into a single mega-document.
+    """
     data = request.get_json(silent=True) or {}
     domain = data.get("domain", "")
     project_id = data.get("project_id", "")
     fmt = data.get("format", "html")
     app_logger.info(f"KB_EXPORT domain={domain} format={fmt}")
+    
+    # Instance-level KB base
+    from agent_engine.tools.kb_tool import _get_kb_base_path
+    kb_base = _get_kb_base_path()
+    export_dir = _get_kb_exports_dir()
+
+    def _read_entries(domain_path):
+        """Read all non-archived entries from a domain directory."""
+        entries = []
+        for fname in sorted(os.listdir(domain_path)):
+            if not fname.endswith(".md") or fname.startswith("_") or fname.startswith("archived_"):
+                continue
+            with open(os.path.join(domain_path, fname), "r", encoding="utf-8") as f:
+                fm, body = _parse_frontmatter(f.read())
+                entries.append({
+                    "filename": fname,
+                    "title": fm.get("title", fname),
+                    "type": fm.get("type", "fact"),
+                    "tags": fm.get("tags", []),
+                    "created": fm.get("created", ""),
+                    "updated": fm.get("updated", ""),
+                    "content": body,
+                })
+        return entries
+
+    def _read_map(domain_path):
+        map_path = os.path.join(domain_path, "_map.md")
+        if os.path.isfile(map_path):
+            with open(map_path, "r", encoding="utf-8") as f:
+                fm, body = _parse_frontmatter(f.read())
+                return {"title": fm.get("title", ""), "content": body}
+        return None
+
+    if fmt.startswith("all_"):
+        # --- Export ALL domains into a single mega-document ---
+        base_fmt = fmt[4:]  # strip "all_" prefix
+        if not os.path.isdir(kb_base):
+            return jsonify({"error": "No KB base directory found"}), 404
+
+        domain_names = sorted(
+            d for d in os.listdir(kb_base)
+            if os.path.isdir(os.path.join(kb_base, d))
+        )
+        if not domain_names:
+            return jsonify({"error": "No KB domains found"}), 404
+
+        all_map_entries = {}
+        all_entries = {}
+        for dn in domain_names:
+            dd = os.path.join(kb_base, dn)
+            all_map_entries[dn] = _read_map(dd)
+            all_entries[dn] = _read_entries(dd)
+
+        if base_fmt == "html":
+            content = _export_html_all(domain_names, all_map_entries, all_entries)
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            safe_name = "kb_all_" + ts + ".html"
+            fpath = os.path.join(export_dir, safe_name)
+        elif base_fmt == "confluence":
+            content = _export_confluence_all(domain_names, all_map_entries, all_entries)
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            safe_name = "kb_all_" + ts + ".txt"
+            fpath = os.path.join(export_dir, safe_name)
+        elif base_fmt == "raw":
+            lines = [f"# Knowledge Base Export — ALL DOMAINS\n"]
+            lines.append(f"# Format: RAW (full markdown with frontmatter)\n")
+            lines.append(f"# Exported: {datetime.now().isoformat()}\n")
+            lines.append(f"# Domains: {len(domain_names)}\n\n")
+            for dn in domain_names:
+                dd = os.path.join(kb_base, dn)
+                lines.append(f"\n{'='*60}\n")
+                lines.append(f"## Domain: {dn}\n")
+                lines.append(f"{'='*60}\n\n")
+                for fname in sorted(os.listdir(dd)):
+                    if not fname.endswith(".md") or fname.startswith("_") or fname.startswith("archived_"):
+                        continue
+                    raw_path = os.path.join(dd, fname)
+                    with open(raw_path, "r", encoding="utf-8") as rf:
+                        raw_content = rf.read()
+                    lines.append(f"\n{'─'*40}\n")
+                    lines.append(f"### {fname}\n")
+                    lines.append(f"{'─'*40}\n\n")
+                    lines.append(raw_content)
+                    lines.append("\n\n")
+            content = "".join(lines)
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            safe_name = "kb_all_" + ts + "_raw.md"
+            fpath = os.path.join(export_dir, safe_name)
+        else:
+            return jsonify({"error": f"Unknown format: {base_fmt}"}), 400
+
+        with open(fpath, "w", encoding="utf-8") as f:
+            f.write(content)
+        app_logger.info(f"KB_EXPORT {fmt} saved: {fpath}")
+        return jsonify({"status": "exported", "format": fmt, "path": fpath, "filename": safe_name})
+
+    # --- Single domain export ---
     if not domain or not project_id:
         app_logger.warning(f"KB_EXPORT failed: domain or project_id missing")
         return jsonify({"error": "domain and project_id required"}), 400
 
-    # Instance-level KB only
-    from agent_engine.tools.kb_tool import _get_kb_base_path
-    kb_base = _get_kb_base_path()
     d = os.path.join(kb_base, domain)
     if not os.path.isdir(d):
         app_logger.warning(f"KB_EXPORT failed: domain dir not found {d}")
         return jsonify({"error": "Domain not found"}), 404
 
-    # Read all entries
-    map_entry = None
-    map_path = os.path.join(d, "_map.md")
-    if os.path.isfile(map_path):
-        with open(map_path, "r", encoding="utf-8") as f:
-            fm, body = _parse_frontmatter(f.read())
-            map_entry = {"title": fm.get("title", ""), "content": body}
-
-    entries = []
-    for fname in sorted(os.listdir(d)):
-        if not fname.endswith(".md") or fname.startswith("_"):
-            continue
-        with open(os.path.join(d, fname), "r", encoding="utf-8") as f:
-            fm, body = _parse_frontmatter(f.read())
-            entries.append({
-                "filename": fname,
-                "title": fm.get("title", fname),
-                "type": fm.get("type", "fact"),
-                "tags": fm.get("tags", []),
-                "created": fm.get("created", ""),
-                "updated": fm.get("updated", ""),
-                "content": body,
-            })
+    map_entry = _read_map(d)
+    entries = _read_entries(d)
 
     if fmt == "html":
         content = _export_html(domain, map_entry, entries)
-        export_dir = _get_kb_exports_dir()
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fpath = os.path.join(export_dir, f"kb_{domain}_{ts}.html")
+        safe_name = f"kb_{domain}_{ts}.html"
+        fpath = os.path.join(export_dir, safe_name)
         with open(fpath, "w", encoding="utf-8") as f:
             f.write(content)
         app_logger.info(f"KB_EXPORT html saved: {fpath}")
-        return jsonify({"status": "exported", "format": "html", "path": fpath})
+        return jsonify({"status": "exported", "format": "html", "path": fpath, "filename": safe_name})
 
     elif fmt == "confluence":
         content = _export_confluence(domain, map_entry, entries)
-        export_dir = _get_kb_exports_dir()
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fpath = os.path.join(export_dir, f"kb_{domain}_{ts}.txt")
+        safe_name = f"kb_{domain}_{ts}.txt"
+        fpath = os.path.join(export_dir, safe_name)
         with open(fpath, "w", encoding="utf-8") as f:
             f.write(content)
         app_logger.info(f"KB_EXPORT confluence saved: {fpath}")
-        return jsonify({"status": "exported", "format": "confluence", "path": fpath})
+        return jsonify({"status": "exported", "format": "confluence", "path": fpath, "filename": safe_name})
 
     elif fmt == "raw":
-        # Export ALL raw markdown entries with full frontmatter, no transformation
-        export_dir = _get_kb_exports_dir()
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fpath = os.path.join(export_dir, f"kb_{domain}_{ts}_raw.md")
+        safe_name = f"kb_{domain}_{ts}_raw.md"
+        fpath = os.path.join(export_dir, safe_name)
         with open(fpath, "w", encoding="utf-8") as f:
             f.write(f"# Knowledge Base Export — {domain.title()}\n")
             f.write(f"# Format: RAW (full markdown with frontmatter)\n")
             f.write(f"# Exported: {datetime.now().isoformat()}\n")
             f.write(f"# Entries: {len(entries)}\n\n")
-            # Write raw file contents from disk to preserve everything exactly
             for fname in sorted(os.listdir(d)):
-                if not fname.endswith(".md") or fname.startswith("_"):
+                if not fname.endswith(".md") or fname.startswith("_") or fname.startswith("archived_"):
                     continue
                 raw_path = os.path.join(d, fname)
                 with open(raw_path, "r", encoding="utf-8") as rf:
@@ -1819,7 +1898,7 @@ def api_kb_export():
                 f.write(raw_content)
                 f.write("\n\n")
         app_logger.info(f"KB_EXPORT raw saved: {fpath}")
-        return jsonify({"status": "exported", "format": "raw", "path": fpath})
+        return jsonify({"status": "exported", "format": "raw", "path": fpath, "filename": safe_name})
 
     app_logger.warning(f"KB_EXPORT failed: unknown format {fmt}")
     return jsonify({"error": f"Unknown format: {fmt}"}), 400
@@ -1906,6 +1985,217 @@ def _export_confluence(domain: str, map_entry: Optional[dict], entries: list) ->
 
     return "\n".join(lines)
 
+
+def _export_html_all(domain_names, map_entries, all_entries):
+    """Generate a mega HTML export of ALL KB domains with full-text search."""
+    nav_links = []
+    sections_html = []
+    search_index = []
+
+    for domain in domain_names:
+        entries = all_entries.get(domain, [])
+        mentry = map_entries.get(domain)
+        nav_links.append('<a href="#domain-' + _esc(domain) + '">' + _esc(domain.title()) + '</a>')
+
+        sections_html.append('<section id="domain-' + _esc(domain) + '">')
+        sections_html.append('<h1 style="font-size:1.8rem;margin-top:2rem;">' + _esc(domain.title()) + '</h1>')
+
+        if mentry:
+            sections_html.append('<div class="kb-map">')
+            sections_html.append('<h2>Mental Map</h2>')
+            sections_html.append('<div class="map-content">' + _md_to_html(mentry["content"]) + '</div>')
+            sections_html.append('</div>')
+            search_index.append({"domain": domain, "type": "map", "title": mentry["title"], "content": mentry["content"]})
+
+        by_type = {}
+        for e in entries:
+            t = e["type"]
+            if t not in by_type:
+                by_type[t] = []
+            by_type[t].append(e)
+
+        type_links = []
+        for t in sorted(by_type.keys()):
+            type_links.append('<a href="#domain-' + _esc(domain) + '-type-' + _esc(t) + '">' + t.title() + '</a>')
+            sections_html.append('<h2>' + t.title() + ' (' + str(len(by_type[t])) + ')</h2>')
+            for e in by_type[t]:
+                search_index.append({"domain": domain, "type": t, "title": e["title"], "content": e["content"]})
+                sections_html.append("<article class='entry'>")
+                sections_html.append("<h3>" + _esc(e["title"]) + "</h3>")
+                if e.get("tags"):
+                    tags = " ".join("<span class='tag'>" + _esc(t) + "</span>" for t in e["tags"])
+                    sections_html.append("<div class='meta'>" + tags + " &nbsp;|&nbsp; " + e.get('created', '') + " &nbsp;|&nbsp; Updated: " + e.get('updated', '') + "</div>")
+                sections_html.append("<div class='entry-content' data-searchable>" + _md_to_html(e["content"]) + "</div>")
+                sections_html.append("</article>")
+
+        if type_links:
+            sections_html.append('<nav style="margin:0.5rem 0;">' + ' | '.join(type_links) + '</nav>')
+        sections_html.append('</section>')
+
+    nav_html = " | ".join(nav_links)
+    search_json = json.dumps(search_index)
+
+    css = """
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 900px; margin: 0 auto; padding: 2rem; color: #1a1a2e; line-height: 1.6; }
+  h1 { color: #16213e; border-bottom: 2px solid #0f3460; padding-bottom: 0.5rem; }
+  h2 { color: #0f3460; margin-top: 2rem; }
+  h3 { color: #1a1a2e; margin-top: 1.5rem; }
+  .entry { background: #f8f9fa; padding: 1rem; margin: 1rem 0; border-left: 3px solid #0f3460; border-radius: 4px; }
+  .meta { color: #666; font-size: 0.85rem; margin: 0.5rem 0; }
+  .tag { background: #e8eaf6; color: #3949ab; padding: 2px 8px; border-radius: 3px; font-size: 0.8rem; margin-right: 4px; }
+  .map-content { background: #e3f2fd; padding: 1rem; border-radius: 4px; margin: 1rem 0; }
+  .entry-content { margin-top: 0.5rem; }
+  .entry-content pre { background: #f5f5f5; padding: 0.75rem; overflow-x: auto; border-radius: 4px; }
+  .entry-content code { background: #f5f5f5; padding: 1px 4px; border-radius: 3px; }
+  .search-bar { position:sticky;top:0;z-index:100;background:#fff;padding:12px 0;border-bottom:1px solid #ddd;margin-bottom:1rem; }
+  .search-bar input { width:100%;padding:8px 12px;font-size:14px;border:1px solid #ccc;border-radius:4px;box-sizing:border-box; }
+  .search-bar .search-info { font-size:12px;color:#666;margin-top:4px; }
+  .no-results { display:none;text-align:center;padding:2rem;color:#666; }
+  .highlight { background:#fff3cd;padding:1px 2px;border-radius:2px; }
+  @media print { body { max-width:100%;padding:1rem; } .entry { break-inside:avoid; } .search-bar { display:none; } }
+"""
+
+    js = r"""
+<script>
+(function() {
+  var index = SEARCH_INDEX_PLACEHOLDER;
+  var input = document.getElementById('search-input');
+  var info = document.getElementById('search-info');
+  var noResults = document.getElementById('no-results');
+  var sections = document.querySelectorAll('section[id^="domain-"]');
+
+  function escapeHtml(s) {
+    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+
+  function highlightText(text, query) {
+    if (!query) return text;
+    var escaped = escapeHtml(text);
+    var regex = new RegExp('(' + query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi');
+    return escaped.replace(regex, '<span class="highlight">$1</span>');
+  }
+
+  function performSearch() {
+    var query = input.value.trim().toLowerCase();
+    var matchCount = 0;
+
+    sections.forEach(function(sec) { sec.style.display = ''; });
+    sections.forEach(function(sec) {
+      sec.querySelectorAll('.entry').forEach(function(entry) { entry.style.display = ''; });
+    });
+
+    if (!query) {
+      info.textContent = '';
+      noResults.style.display = 'none';
+      sections.forEach(function(sec) {
+        sec.querySelectorAll('.entry-content').forEach(function(el) {
+          if (el.hasAttribute('data-original')) el.innerHTML = el.getAttribute('data-original');
+        });
+      });
+      return;
+    }
+
+    sections.forEach(function(sec) {
+      sec.querySelectorAll('.entry').forEach(function(entry) {
+        var contentEl = entry.querySelector('.entry-content');
+        if (!contentEl) return;
+        var titleEl = entry.querySelector('h3');
+        var title = titleEl ? titleEl.textContent : '';
+        var content = contentEl.textContent || '';
+        var searchable = (title + ' ' + content).toLowerCase();
+        if (searchable.indexOf(query) !== -1) {
+          matchCount++;
+          if (!contentEl.hasAttribute('data-original')) {
+            contentEl.setAttribute('data-original', contentEl.innerHTML);
+          }
+          var originalContent = contentEl.getAttribute('data-original');
+          contentEl.innerHTML = highlightText(originalContent, query);
+          entry.style.display = '';
+        } else {
+          entry.style.display = 'none';
+        }
+      });
+      var visible = sec.querySelectorAll('.entry');
+      var anyVisible = false;
+      visible.forEach(function(e) { if (e.style.display !== 'none') anyVisible = true; });
+      if (!anyVisible) sec.style.display = 'none';
+    });
+
+    info.textContent = matchCount + ' match' + (matchCount !== 1 ? 'es' : '') + ' found.';
+    noResults.style.display = matchCount === 0 ? 'block' : 'none';
+  }
+
+  sections.forEach(function(sec) {
+    sec.querySelectorAll('.entry-content').forEach(function(el) {
+      el.setAttribute('data-original', el.innerHTML);
+    });
+  });
+
+  var debounceTimer;
+  input.addEventListener('input', function() {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(performSearch, 150);
+  });
+
+  window.expandAll = function() { sections.forEach(function(s) { s.style.display = ''; }); };
+  window.collapseAll = function() { sections.forEach(function(s) { s.style.display = 'none'; }); };
+})();
+</script>
+"""
+
+    html_body = '\n'.join(sections_html)
+
+    return """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KB Export - All Domains</title>
+<style>
+""" + css + """
+</style>
+</head>
+<body>
+<h1>Knowledge Base - All Domains</h1>
+<div class="search-bar">
+  <input type="text" id="search-input" placeholder="Search all KB entries across all domains..." autocomplete="off">
+  <div class="search-info" id="search-info"></div>
+</div>
+<nav style="margin:1rem 0;padding:0.5rem 0;border-bottom:1px solid #ddd;">
+  <a href="#map-overview">Overview</a> | """ + nav_html + """
+</nav>
+<div id="map-overview" style="padding:1rem;margin-bottom:1rem;background:#f0f4f8;border-radius:4px;">
+<h2>Overview</h2>
+<p>Domains: """ + str(len(domain_names)) + """ | <a href="#" onclick="expandAll();return false;">Expand All</a> | <a href="#" onclick="collapseAll();return false;">Collapse All</a></p>
+</div>
+""" + html_body + """
+<div class="no-results" id="no-results">No matching entries found.</div>
+""" + js.replace("SEARCH_INDEX_PLACEHOLDER", search_json) + """
+</body>
+</html>"""
+
+
+def _export_confluence_all(domain_names, map_entries, all_entries):
+    """Generate a mega Confluence export of ALL KB domains."""
+    lines = ["== Knowledge Base - ALL DOMAINS ==", ""]
+    for domain in domain_names:
+        lines.append("== " + _esc(domain.title()) + " ==")
+        lines.append("")
+        mentry = map_entries.get(domain)
+        if mentry:
+            lines.append("=== " + _esc(mentry["title"]) + " ===")
+            lines.append(mentry["content"])
+            lines.append("")
+        for e in all_entries.get(domain, []):
+            lines.append("=== " + _esc(e["title"]) + " (Type: " + e["type"] + ") ===")
+            if e.get("tags"):
+                lines.append("Tags: " + ", ".join(e["tags"]))
+            lines.append(e["content"])
+            lines.append("")
+        lines.append("")
+    return "\n".join(lines)
+
+
 def _esc(s: str) -> str:
     """Escape HTML special characters."""
     return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
@@ -1977,6 +2267,35 @@ def api_serve_kb_export(filename):
     app_logger.info(f"SERVE_EXPORT filename={filename}")
     export_dir = _get_kb_exports_dir()
     return send_from_directory(export_dir, filename)
+
+
+@app.route("/api/kb/export/download", methods=["GET"])
+def api_kb_export_download():
+    """Download a KB export file by absolute path, bypassing path-segment issues."""
+    export_dir = _get_kb_exports_dir()
+    file_path = request.args.get("path", "")
+    if not file_path:
+        return jsonify({"error": "path parameter required"}), 400
+
+    # Normalize: handle Windows backslashes and ensure we're within export dir
+    file_path = os.path.normpath(file_path)
+    if file_path.startswith(export_dir):
+        rel = os.path.relpath(file_path, export_dir)
+        # Security: reject path traversal
+        if '..' in rel.split(os.sep):
+            return jsonify({"error": "Invalid path"}), 400
+        try:
+            with open(file_path, 'rb') as f:
+                from io import BytesIO
+                data = BytesIO(f.read())
+            from flask import send_file as flask_send_file
+            return flask_send_file(data, as_attachment=True, download_name=rel)
+        except FileNotFoundError:
+            return jsonify({"error": "File not found: " + rel}), 404
+        except OSError as e:
+            return jsonify({"error": "Cannot read file: " + str(e)}), 500
+    else:
+        return jsonify({"error": "Path outside export directory"}), 400
 
 
 # --- Routes: App Logs ---

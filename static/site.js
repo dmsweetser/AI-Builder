@@ -957,6 +957,14 @@ if (document.readyState === 'loading') {
 // ============================================================
 var _kbCurrentDomain = '';
 var _kbCurrentProjectId = '';
+var _kbShowArchived = false; // KB panel archived toggle
+
+function toggleKBArchived() {
+    _kbShowArchived = !_kbShowArchived;
+    var btn = document.getElementById('kb-show-archived-btn');
+    if (btn) btn.textContent = _kbShowArchived ? 'HIDE ARCHIVED' : 'SHOW ARCHIVED';
+    loadKBEntries();
+}
 
 function loadKBDomains() {
     fetch('/api/kb/domains')
@@ -998,7 +1006,7 @@ function loadKBEntries() {
     fetch('/api/kb/entries', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({domain: domain, project_id: projectId})
+        body: JSON.stringify({domain: domain, project_id: projectId, show_archived: _kbShowArchived})
     })
     .then(function(r) { return r.json(); })
     .then(function(data) {
@@ -1040,9 +1048,10 @@ function renderKBContent(data) {
             html += '<div class="kb-type-section">';
             html += '<h3>' + escapeHtml(type.charAt(0).toUpperCase() + type.slice(1)) + ' (' + byType[type].length + ')</h3>';
             byType[type].forEach(function(e) {
+                var archivedBadge = e.status === 'archived' ? ' <span style="font-size:9px;color:#e67e22;background:#fef5e7;padding:1px 4px;border-radius:2px;">ARCHIVED</span>' : '';
                 html += '<div class="kb-entry">';
                 html += '<div class="kb-entry-header">';
-                html += '<strong>' + escapeHtml(e.title) + '</strong>';
+                html += '<strong>' + escapeHtml(e.title) + '</strong>' + archivedBadge;
                 if (e.tags && e.tags.length > 0) {
                     html += ' <span class="kb-tags">';
                     e.tags.forEach(function(t) { html += '<span class="kb-tag">' + escapeHtml(t) + '</span>'; });
@@ -1083,12 +1092,70 @@ function exportKB(format) {
             showNotification('Export failed: ' + data.error, 'error');
             return;
         }
-        // Download the file
-        var a = document.createElement('a');
-        a.href = '/kb_exports/' + data.path.split('/').pop();
-        a.download = data.path.split('/').pop();
-        a.click();
-        showNotification('KB exported as ' + format.toUpperCase() + '.', 'success');
+        // Use blob download to avoid Windows path issues
+        fetch('/api/kb/export/download?path=' + encodeURIComponent(data.path))
+            .then(function(r) { return r.blob(); })
+            .then(function(blob) {
+                var url = URL.createObjectURL(blob);
+                var a = document.createElement('a');
+                a.href = url;
+                a.download = data.filename || 'kb_export.' + (format === 'html' ? 'html' : format === 'confluence' ? 'txt' : 'md');
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                showNotification('KB exported as ' + format.toUpperCase() + '.', 'success');
+            })
+            .catch(function(err) {
+                // Fallback: try direct link download
+                var a = document.createElement('a');
+                a.href = '/kb_exports/' + data.filename;
+                a.download = data.filename;
+                a.click();
+                showNotification('KB exported as ' + format.toUpperCase() + '.', 'success');
+            });
+    })
+    .catch(function(err) {
+        showNotification('Export failed: ' + err.message, 'error');
+    });
+}
+
+function exportAllKB(format) {
+    fetch('/api/kb/export', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            domain: '',
+            project_id: '',
+            format: 'all_' + format
+        })
+    })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+        if (data.error) {
+            showNotification('Export failed: ' + data.error, 'error');
+            return;
+        }
+        fetch('/api/kb/export/download?path=' + encodeURIComponent(data.path))
+            .then(function(r) { return r.blob(); })
+            .then(function(blob) {
+                var url = URL.createObjectURL(blob);
+                var a = document.createElement('a');
+                a.href = url;
+                a.download = data.filename || 'kb_all_export.' + (format === 'html' ? 'html' : format === 'confluence' ? 'txt' : 'md');
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                showNotification('All KB domains exported as ' + format.toUpperCase() + '.', 'success');
+            })
+            .catch(function(err) {
+                var a = document.createElement('a');
+                a.href = '/kb_exports/' + data.filename;
+                a.download = data.filename;
+                a.click();
+                showNotification('All KB domains exported as ' + format.toUpperCase() + '.', 'success');
+            });
     })
     .catch(function(err) {
         showNotification('Export failed: ' + err.message, 'error');

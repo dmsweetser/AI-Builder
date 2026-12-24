@@ -1,9 +1,13 @@
 """kb_tool — Knowledge Base tool for the agent.
 
-Provides three tools:
-  kb_query  — read the mental map and search entries
-  kb_write  — create new entries
-  kb_update — modify existing entries
+Provides tools for knowledge-base operations:
+  kb_list_domains  — list all available KB domains (use this first)
+  kb_query         — read the mental map and search entries within a domain
+  kb_list          — list entries in a domain without full content
+  kb_write         — create new entries
+  kb_update        — modify existing entries
+  kb_archive       — archive an entry (hides from searches and exports)
+  kb_unarchive     — restore an archived entry
 
 The KB is stored as Markdown files under:
   <project_root>/kb/<domain>/<YYYY-MM-DD>-<slug>.md
@@ -17,9 +21,16 @@ Each entry has YAML frontmatter:
   tags: [tag1, tag2]
   created: "2026-12-15"
   updated: "2026-12-15"
+  archived: true|false  (optional, set to true when archived)
   ---
 
   <body>
+
+WORKFLOW:
+  1. Call kb_list_domains to see all available KB domains.
+  2. Call kb_query with domain=<chosen_domain> to read entries.
+  3. Call kb_list with domain=<chosen_domain> to browse entries.
+  4. Call kb_archive or kb_unarchive to manage entry visibility.
 
 The agent auto-initializes a domain on first interaction.
 """
@@ -127,7 +138,21 @@ def _persist_step_history_as_artifact(domain: str) -> str:
 
 
 def _list_entries(root_dir: str, domain: str) -> List[str]:
-    """List all entry file paths for a domain, sorted by name (date-sorted)."""
+    """List all entry file paths for a domain, sorted by name (date-sorted).
+    
+    Skips files starting with '_' (metadata) and files with 'archived_' prefix.
+    """
+    d = _domain_dir(root_dir, domain)
+    if not os.path.isdir(d):
+        return []
+    return sorted(
+        f for f in os.listdir(d)
+        if f.endswith(".md") and not f.startswith("_") and not f.startswith("archived_")
+    )
+
+
+def _list_all_entries(root_dir: str, domain: str) -> List[str]:
+    """List ALL entry file paths including archived ones."""
     d = _domain_dir(root_dir, domain)
     if not os.path.isdir(d):
         return []
@@ -135,6 +160,18 @@ def _list_entries(root_dir: str, domain: str) -> List[str]:
         f for f in os.listdir(d)
         if f.endswith(".md") and not f.startswith("_")
     )
+
+
+def _is_archived_entry(fname: str) -> bool:
+    """Check if an entry file is archived (has 'archived_' prefix in name)."""
+    return fname.startswith("archived_") or fname.startswith("_archived_")
+
+
+def _get_entry_status(fname: str) -> str:
+    """Return 'archived' if the file has the archived prefix, else 'active'."""
+    if fname.startswith("archived_") or fname.startswith("_archived_"):
+        return "archived"
+    return "active"
 
 
 def _parse_frontmatter(text: str) -> tuple:
@@ -300,10 +337,13 @@ class KBQueryTool(KBToolBase):
     """Query the knowledge base for entries and the mental map.
 
     Usage:
+      - To LIST ALL AVAILABLE DOMAINS: call with no domain parameter
+        → returns a list of all KB domains with entry counts
       - To read the mental map: domain=<domain>
       - To search entries: domain=<domain> query=<search_term>
       - To filter by type: domain=<domain> query=<term> type=<type>
       - To list all entries in a domain: domain=<domain> list=true
+      - To show archived entries: domain=<domain> show_archived=true
 
     Types: strategy, observation, fact, lesson, raw, map
     """
@@ -311,26 +351,54 @@ class KBQueryTool(KBToolBase):
     name = "kb_query"
     description = (
         "Query the knowledge base for entries and the mental map. "
-        "Parameters: domain (required, the project/domain name), "
+        "Call with NO domain parameter to list all available KB domains. "
+        "Then use domain=<chosen_domain> to query within a specific domain. "
+        "Parameters: domain (optional — omit to list all domains; provide to query), "
         "query (optional, search term), type (optional, filter by type: "
-        "strategy|observation|fact|lesson|raw|map), list (optional, true to list all entries). "
+        "strategy|observation|fact|lesson|raw|map), list (optional, true to list all entries), "
+        "show_archived (optional, true to include archived entries). "
         "Returns the mental map first, then matching entries with their content."
     )
     parameters = {
-        "domain": "string (required, the project/domain name)",
+        "domain": "string (optional — omit to list all domains; provide to query within a domain)",
         "query": "string (optional, search term to filter entries)",
         "type": "string (optional, filter by type: strategy|observation|fact|lesson|raw|map)",
         "list": "string (optional, 'true' to list all entries without content)",
+        "show_archived": "string (optional, 'true' to include archived entries)",
     }
 
     def execute(self, params: Dict[str, str]) -> ToolResult:
-        domain = self._get_domain(params)
-        domain = self._ensure_kb_initialized(domain)
+        domain = params.get("domain", "")
+        show_archived = params.get("show_archived", "").lower() == "true"
 
         query = params.get("query", "").lower()
         entry_type = params.get("type", "")
         do_list = params.get("list", "").lower() == "true"
 
+        # --- No domain specified: list all available domains ---
+        if not domain or domain.strip() == "":
+            kb_base = _get_kb_base_path()
+            if not os.path.isdir(kb_base):
+                return ToolResult(True, "No KB domains found.", summary="No KB domains available.")
+            domain_names = sorted(
+                d for d in os.listdir(kb_base)
+                if os.path.isdir(os.path.join(kb_base, d))
+            )
+            if not domain_names:
+                return ToolResult(True, "No KB domains found. The agent creates domains on first interaction.", summary="No domains found.")
+            lines = [f"Available KB Domains ({len(domain_names)}):"]
+            for dn in domain_names:
+                dpath = os.path.join(kb_base, dn)
+                entry_count = len([f for f in os.listdir(dpath) if f.endswith(".md") and not f.startswith("_")])
+                lines.append(f"  • {dn} — {entry_count} entry/entries")
+            return ToolResult(
+                True,
+                "\n".join(lines),
+                summary=f"Found {len(domain_names)} domain(s). Use kb_query with domain=<name> to query.",
+            )
+
+        # --- Domain specified: proceed with normal query ---
+        domain = self._ensure_kb_initialized(domain)
         results = []
         map_found = False
 
@@ -377,9 +445,36 @@ class KBQueryTool(KBToolBase):
                     "tags": fm.get("tags", []),
                     "content": body[:2000] if not do_list else "[content omitted]",
                     "filename": fname,
+                    "status": "active",
                 })
             except Exception:
                 continue
+
+        # Also include archived entries if requested
+        if show_archived:
+            all_entries = _list_all_entries(self.root_dir, domain)
+            for fname in all_entries:
+                if fname in entries:
+                    continue  # already processed
+                try:
+                    with open(fname := os.path.join(_domain_dir(self.root_dir, domain), fname), "r", encoding="utf-8") as f:
+                        text = f.read()
+                    fm, body = _parse_frontmatter(text)
+                    if entry_type and fm.get("type", "") != entry_type:
+                        continue
+                    searchable = f"{fm.get('title', '')} {fm.get('tags', '')} {body}".lower()
+                    if query and query not in searchable:
+                        continue
+                    results.append({
+                        "title": fm.get("title", fname),
+                        "type": fm.get("type", "fact"),
+                        "tags": fm.get("tags", []),
+                        "content": body[:2000] if not do_list else "[content omitted]",
+                        "filename": os.path.basename(os.path.join(_domain_dir(self.root_dir, domain), fname)),
+                        "status": "archived",
+                    })
+                except Exception:
+                    continue
 
         if not results:
             return ToolResult(
@@ -395,8 +490,9 @@ class KBQueryTool(KBToolBase):
 
         for i, r in enumerate(results, 1):
             icon = "🗺️" if r.get("is_map") else "📄"
+            status_label = " [ARCHIVED]" if r.get("status") == "archived" else ""
             lines.append(f"---")
-            lines.append(f"{icon} {r.get('title', 'Untitled')}")
+            lines.append(f"{icon} {r.get('title', 'Untitled')}{status_label}")
             lines.append(f"Type: {r.get('type', 'unknown')}")
             if r.get("tags"):
                 lines.append(f"Tags: {', '.join(r['tags'])}")
@@ -587,18 +683,24 @@ class KBListTool(KBToolBase):
     description = (
         "List entries in the knowledge base without their full content. "
         "Provides an abstracted view of titles, types, and tags. "
-        "Parameters: domain (required), type (optional, filter by type)."
+        "Parameters: domain (required), type (optional, filter by type), "
+        "show_archived (optional, 'true' to include archived entries)."
     )
     parameters = {
         "domain": "string (required, the project/domain name)",
         "type": "string (optional, filter by type: strategy|observation|fact|lesson|raw|map)",
+        "show_archived": "string (optional, 'true' to include archived entries)",
     }
 
     def execute(self, params: Dict[str, str]) -> ToolResult:
         domain = self._ensure_kb_initialized(params.get("domain", ""))
         entry_type = params.get("type", "")
+        show_archived = params.get("show_archived", "").lower() == "true"
 
         entries = _list_entries(self.root_dir, domain)
+        if show_archived:
+            all_entries = _list_all_entries(self.root_dir, domain)
+            entries = [f for f in all_entries if f not in entries] + entries
         summary_list = []
         
         for fname in entries:
@@ -626,7 +728,9 @@ class KBListTool(KBToolBase):
         output = f"Knowledge Base Summary — Domain: {domain.title()}\n"
         output += f"Total entries: {len(summary_list)}\n\n"
         for i, e in enumerate(summary_list, 1):
-            output += f"{i}. [{e['type'].upper()}] {e['title']} (Tags: {', '.join(e['tags']) if e['tags'] else 'none'}) | Updated: {e['updated']}\n"
+            status = e.get("status", "active")
+            status_prefix = "[ARCHIVED] " if status == "archived" else ""
+            output += f"{i}. [{e['type'].upper()}] {status_prefix}{e['title']} (Tags: {', '.join(e['tags']) if e['tags'] else 'none'}) | Updated: {e['updated']}\n"
 
         return ToolResult(
             True,
@@ -734,5 +838,86 @@ class KBAssociateDomainTool(KBToolBase):
             True,
             f"Domain '{domain}' is now associated with parent domain '{parent_domain}'.",
             summary=f"Associated domain '{domain}' with parent '{parent_domain}'.",
+        )
+
+
+# --- kb_archive tool ---
+
+class KBArchiveTool(KBToolBase):
+    """Archive a KB entry so it no longer appears in searches or exports.
+    
+    Renames the file with an 'archived_' prefix. The entry can be restored
+    with kb_unarchive.
+
+    Parameters:
+      domain: the project/domain name
+      filename: the entry filename (from kb_query or kb_list results)
+    """
+
+    name = "kb_archive"
+    description = (
+        "Archive a KB entry so it no longer appears in searches or exports. "
+        "Renames the file with an 'archived_' prefix. "
+        "Parameters: domain (required), filename (the entry file from kb_query/kb_list)."
+    )
+    parameters = {
+        "domain": "string (required, the project/domain name)",
+        "filename": "string (the entry filename from kb_query or kb_list)",
+    }
+
+    def execute(self, params: Dict[str, str]) -> ToolResult:
+        domain = self._ensure_kb_initialized(params.get("domain", ""))
+        filename = params.get("filename", "")
+        fpath = os.path.join(_domain_dir(self.root_dir, domain), filename)
+        if not os.path.isfile(fpath):
+            return ToolResult(False, "", error=f"Entry not found: {filename}")
+        new_name = "archived_" + filename
+        new_path = os.path.join(_domain_dir(self.root_dir, domain), new_name)
+        os.rename(fpath, new_path)
+        return ToolResult(
+            True,
+            f"Archived entry: {filename} → {new_name}",
+            summary=f"Archived '{filename}' in domain '{domain}'.",
+        )
+
+
+# --- kb_unarchive tool ---
+
+class KBUnarchiveTool(KBToolBase):
+    """Unarchive a KB entry so it reappears in searches and exports.
+    
+    Removes the 'archived_' prefix from the filename.
+
+    Parameters:
+      domain: the project/domain name
+      filename: the archived entry filename (from kb_query with show_archived=true)
+    """
+
+    name = "kb_unarchive"
+    description = (
+        "Unarchive a KB entry so it reappears in searches and exports. "
+        "Removes the 'archived_' prefix from the filename. "
+        "Parameters: domain (required), filename (the archived entry file)."
+    )
+    parameters = {
+        "domain": "string (required, the project/domain name)",
+        "filename": "string (the archived entry filename)",
+    }
+
+    def execute(self, params: Dict[str, str]) -> ToolResult:
+        domain = self._ensure_kb_initialized(params.get("domain", ""))
+        filename = params.get("filename", "")
+        fpath = os.path.join(_domain_dir(self.root_dir, domain), filename)
+        if not os.path.isfile(fpath):
+            return ToolResult(False, "", error=f"Entry not found: {filename}")
+        new_name = filename.replace("archived_", "", 1).replace("_archived_", "", 1)
+        if new_name == filename:
+            return ToolResult(False, "", error=f"File is not archived: {filename}")
+        new_path = os.path.join(_domain_dir(self.root_dir, domain), new_name)
+        os.rename(fpath, new_path)
+        return ToolResult(
+            True,
+            f"Unarchived entry: {filename} → {new_name}",
+            summary=f"Unarchived '{filename}' in domain '{domain}'.",
         )
 

@@ -121,11 +121,45 @@ class EditFileTool(BaseTool):
                 pass
             return ToolResult(False, "", error=f"Cannot write file: {e}")
 
+        # Build revision context: show changed lines + N lines above/below
+        context_lines = 3
+        min_lines = 1
+        max_lines = context_lines
+        # Calculate line ranges for context
+        context_parts = []
+        for rev in revisions:
+            ls = rev["line_start"]
+            le = rev["line_end"]
+            # Above context
+            above_start = max(1, ls - context_lines)
+            above_end = ls - 1
+            # Below context
+            below_start = le + 1
+            below_end = min(total_lines, le + context_lines)
+            
+            if above_end >= above_start:
+                context_parts.extend(
+                    f"  {i+1:4d}| {original_lines[i]}" for i in range(above_start - 1, above_end)
+                )
+            # Mark changed lines
+            for i in range(ls - 1, min(le, total_lines)):
+                context_parts.append(f"  {i+1:4d}|>> {original_lines[i]}")
+            if below_start <= below_end:
+                context_parts.extend(
+                    f"  {i+1:4d}| {original_lines[i]}" for i in range(below_start - 1, below_end)
+                )
+        
+        context_text = "\n".join(context_parts)
+
         # Verify
         with open(path, 'r', encoding='utf-8') as f:
             written = f.read()
         if written != new_content:
             return ToolResult(False, "", error="File verification failed: written content does not match")
 
-        return ToolResult(True, f"Edited {params['path']}",
-                          summary=f"Applied edit to: {params['path']}")
+        return ToolResult(
+            True, 
+            f"Edited {params['path']}\n\n"
+            f"--- REVISION CONTEXT ---\n{context_text}\n"
+            f"--- END CONTEXT ---",
+            summary=f"Applied edit to: {params['path']}")
