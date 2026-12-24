@@ -1008,12 +1008,15 @@ function loadKBEntries() {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({domain: domain, project_id: projectId, show_archived: _kbShowArchived})
     })
-    .then(function(r) { return r.json(); })
+    .then(function(r) {
+        if (!r.ok) return r.text().then(function(text) { throw new Error(text); });
+        return r.json();
+    })
     .then(function(data) {
         renderKBContent(data);
     })
     .catch(function(err) {
-        document.getElementById('kb-content').innerHTML = '<div class="loading">Error loading entries: ' + err.message + '</div>';
+        document.getElementById('kb-content').innerHTML = '<div class="loading">Error loading entries: ' + escapeHtml(err.message) + '</div>';
     });
 }
 

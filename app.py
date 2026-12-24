@@ -1641,100 +1641,123 @@ def _get_kb_exports_dir():
 @app.route("/api/kb/domains", methods=["GET"])
 def api_kb_domains():
     """List all KB domains from the instance-level KB."""
-    domains = []
+    try:
+        domains = []
 
-    from agent_engine.tools.kb_tool import _get_kb_base_path
-    instance_kb_base = _get_kb_base_path()
-    if os.path.isdir(instance_kb_base):
-        for d in os.listdir(instance_kb_base):
-            dpath = os.path.join(instance_kb_base, d)
-            if os.path.isdir(dpath):
-                # Check for parent_domain metadata
-                meta_path = os.path.join(dpath, "_domain_meta.json")
-                parent_domain = "none"
-                if os.path.isfile(meta_path):
-                    try:
-                        with open(meta_path, "r") as mf:
-                            meta = json.load(mf)
-                            parent_domain = meta.get("parent_domain", "none")
-                    except Exception:
-                        pass
-                domains.append({
-                    "domain": d,
-                    "project_id": "instance",
-                    "project_name": "Instance KB",
-                    "root_dir": instance_kb_base,
-                    "entry_count": len([f for f in os.listdir(dpath) if f.endswith(".md") and not f.startswith("_")]),
-                    "has_map": os.path.isfile(os.path.join(dpath, "_map.md")),
-                    "parent_domain": parent_domain,
-                })
-    return jsonify(domains)
+        from agent_engine.tools.kb_tool import _get_kb_base_path
+        instance_kb_base = _get_kb_base_path()
+        if os.path.isdir(instance_kb_base):
+            for d in os.listdir(instance_kb_base):
+                dpath = os.path.join(instance_kb_base, d)
+                if os.path.isdir(dpath):
+                    # Check for parent_domain metadata
+                    meta_path = os.path.join(dpath, "_domain_meta.json")
+                    parent_domain = "none"
+                    if os.path.isfile(meta_path):
+                        try:
+                            with open(meta_path, "r") as mf:
+                                meta = json.load(mf)
+                                parent_domain = meta.get("parent_domain", "none")
+                        except Exception:
+                            pass
+                    domains.append({
+                        "domain": d,
+                        "project_id": "instance",
+                        "project_name": "Instance KB",
+                        "root_dir": instance_kb_base,
+                        "entry_count": len([f for f in os.listdir(dpath) if f.endswith(".md") and not f.startswith("_")]),
+                        "has_map": os.path.isfile(os.path.join(dpath, "_map.md")),
+                        "parent_domain": parent_domain,
+                    })
+        return jsonify(domains)
+    except Exception as e:
+        app_logger.exception(f"KB domains error: {e}")
+        return jsonify([])
 
 @app.route("/api/kb/entries", methods=["GET", "POST"])
 def api_kb_entries():
     """Get all entries for a domain."""
-    data = request.get_json(silent=True) or (request.args.to_dict() if request.method == "GET" else {})
-    domain = data.get("domain", "")
-    project_id = data.get("project_id", "")
-    include_raw = data.get("include_raw", "false").lower() == "true"
-    show_archived = data.get("show_archived", "false").lower() == "true"
-    if not domain or not project_id:
-        return jsonify({"error": "domain and project_id required"}), 400
+    try:
+        data = request.get_json(silent=True) or (request.args.to_dict() if request.method == "GET" else {})
+        domain = data.get("domain", "")
+        project_id = data.get("project_id", "")
+        include_raw = data.get("include_raw", "false")
+        if isinstance(include_raw, bool):
+            include_raw = include_raw
+        else:
+            include_raw = str(include_raw).lower() == "true"
+        show_archived = data.get("show_archived", "false")
+        if isinstance(show_archived, bool):
+            show_archived = show_archived
+        else:
+            show_archived = str(show_archived).lower() == "true"
+        if not domain or not project_id:
+            return jsonify({"error": "domain and project_id required"}), 400
 
-    # Instance-level KB only
-    from agent_engine.tools.kb_tool import _get_kb_base_path
-    kb_base = _get_kb_base_path()
-    d = os.path.join(kb_base, domain)
+        # Instance-level KB only
+        from agent_engine.tools.kb_tool import _get_kb_base_path
+        kb_base = _get_kb_base_path()
+        d = os.path.join(kb_base, domain)
 
-    # Read domain metadata (parent_domain)
-    parent_domain = "none"
-    meta_path = os.path.join(d, "_domain_meta.json")
-    if os.path.isfile(meta_path):
-        try:
-            with open(meta_path, "r") as mf:
-                meta = json.load(mf)
-                parent_domain = meta.get("parent_domain", "none")
-        except Exception:
-            pass
+        # Read domain metadata (parent_domain)
+        parent_domain = "none"
+        meta_path = os.path.join(d, "_domain_meta.json")
+        if os.path.isfile(meta_path):
+            try:
+                with open(meta_path, "r") as mf:
+                    meta = json.load(mf)
+                    parent_domain = meta.get("parent_domain", "none")
+            except Exception:
+                pass
 
-    if not os.path.isdir(d):
-        return jsonify({"entries": [], "map": None, "parent_domain": parent_domain})
+        if not os.path.isdir(d):
+            return jsonify({"entries": [], "map": None, "parent_domain": parent_domain})
 
-    # Read map
-    map_entry = None
-    map_path = os.path.join(d, "_map.md")
-    if os.path.isfile(map_path):
-        with open(map_path, "r", encoding="utf-8") as f:
-            map_text = f.read()
-        fm, body = _parse_frontmatter(map_text)
-        map_entry = {"title": fm.get("title", "Mental Map"), "content": body}
+        # Read map
+        map_entry = None
+        map_path = os.path.join(d, "_map.md")
+        if os.path.isfile(map_path):
+            try:
+                with open(map_path, "r", encoding="utf-8") as f:
+                    map_text = f.read()
+                fm, body = _parse_frontmatter(map_text)
+                map_entry = {"title": fm.get("title", "Mental Map"), "content": body}
+            except Exception:
+                pass
 
-    entries = []
-    for fname in sorted(os.listdir(d)):
-        if not fname.endswith(".md") or fname.startswith("_"):
-            continue
-        # Skip archived entries unless show_archived
-        if fname.startswith("archived_") and not show_archived:
-            continue
-        fpath = os.path.join(d, fname)
-        with open(fpath, "r", encoding="utf-8") as f:
-            text = f.read()
-        fm, body = _parse_frontmatter(text)
-        entry = {
-            "filename": fname,
-            "title": fm.get("title", fname),
-            "type": fm.get("type", "fact"),
-            "tags": fm.get("tags", []),
-            "created": fm.get("created", ""),
-            "updated": fm.get("updated", ""),
-            "content": body,
-            "status": "archived" if fname.startswith("archived_") else "active",
-        }
-        if include_raw:
-            entry["raw"] = text
-        entries.append(entry)
+        entries = []
+        for fname in sorted(os.listdir(d)):
+            if not fname.endswith(".md") or fname.startswith("_"):
+                continue
+            # Skip archived entries unless show_archived
+            if fname.startswith("archived_") and not show_archived:
+                continue
+            fpath = os.path.join(d, fname)
+            try:
+                with open(fpath, "r", encoding="utf-8") as f:
+                    text = f.read()
+                fm, body = _parse_frontmatter(text)
+                entry = {
+                    "filename": fname,
+                    "title": fm.get("title", fname),
+                    "type": fm.get("type", "fact"),
+                    "tags": fm.get("tags", []),
+                    "created": fm.get("created", ""),
+                    "updated": fm.get("updated", ""),
+                    "content": body,
+                    "status": "archived" if fname.startswith("archived_") else "active",
+                }
+                if include_raw:
+                    entry["raw"] = text
+                entries.append(entry)
+            except Exception:
+                app_logger.exception(f"Failed to read KB entry: {fpath}")
+                continue
 
-    return jsonify({"map": map_entry, "entries": entries, "parent_domain": parent_domain})
+        return jsonify({"map": map_entry, "entries": entries, "parent_domain": parent_domain})
+    except Exception as e:
+        app_logger.exception(f"KB entries error: {e}")
+        return jsonify({"error": str(e), "entries": [], "map": None, "parent_domain": "none"}), 500
 
 @app.route("/api/kb/export", methods=["POST"])
 def api_kb_export():
