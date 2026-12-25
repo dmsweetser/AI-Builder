@@ -19,6 +19,26 @@ class WriteFileTool(BaseTool):
         path = ensure_under_root(params["path"], self.root_dir)
         content = params["content"]
 
+        # Safety check: warn if overwriting an existing file with suspiciously small content
+        if os.path.isfile(path):
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    existing = f.read()
+                existing_lines = existing.count('\n') + 1
+                new_lines = content.count('\n') + 1 if content else 0
+                if new_lines < existing_lines * 0.3 and new_lines < 50:
+                    # Content is <30% of existing and <50 lines — likely incomplete
+                    return ToolResult(
+                        False, "",
+                        error=(
+                            f"Refused to overwrite {params['path']}: existing file has {existing_lines} lines "
+                            f"but provided content has only {new_lines} lines. "
+                            f"Use edit_file for targeted changes, or read the full file first before write_file."
+                        )
+                    )
+            except OSError:
+                pass  # Can't read existing file; proceed anyway
+
         # Create parent directories
         dir_path = os.path.dirname(path)
         if dir_path:

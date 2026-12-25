@@ -11,6 +11,7 @@ Key contract:
     shows the NEW content with updated line numbers, so the LLM can
     update its mental map of the file.
 """
+import hashlib
 import os
 from typing import Any, Dict, List, Optional
 from agent_engine.tools.base import BaseTool, ToolResult
@@ -147,12 +148,16 @@ class EditFileTool(BaseTool):
         revision_context = self._build_revision_context(
             original_lines, new_lines, ls, le, total_lines, content
         )
+        # Content hash lets the LLM verify the file hasn't changed since the last read
+        content_hash = hashlib.sha256(new_content.encode()).hexdigest()[:12]
+        new_total = total_lines - (le - ls + 1) + len(new_lines)
 
         return ToolResult(
             True,
             f"Edited {params['path']}\n\n"
             f"--- REVISION CONTEXT ---\n{revision_context}\n"
-            f"--- END CONTEXT ---",
+            f"--- END CONTEXT ---\n"
+            f"Lines: {total_lines} -> {new_total}  |  Content hash: {content_hash}  |  Verify line numbers if they look wrong",
             summary=f"Applied edit to: {params['path']}"
         )
 
@@ -207,6 +212,8 @@ class EditFileTool(BaseTool):
             below_orig_start = le  # 0-indexed: first line after the replaced range
             below_orig_end = min(below_orig_start + (below_end - below_start + 1), total_lines)
             for i in range(below_orig_start, below_orig_end):
-                parts.append(f"  {i+1:4d}| {original_lines[i]}")
+                # Compute the NEW line number (original + shift from replacement)
+                new_line_num = ls + len(new_lines) + (i - le)
+                parts.append(f"  {new_line_num:4d}| {original_lines[i]}")
 
         return "\n".join(parts)
