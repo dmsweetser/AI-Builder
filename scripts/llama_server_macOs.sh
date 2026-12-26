@@ -39,9 +39,8 @@ MODEL_BASE_DIR="$WORKDIR/models"
 # upgrade; asset names verified against b12387.
 LLAMACPP_TAG="b12387"
 
-# Unified port: all models use the same port so client configs need no
-# per-model tweaking. The server is started/stopped by model key, but all
-# traffic flows through a single port.
+# Unified port (configurable via LLAMA_SERVER_PORT env var, default 8080):
+# All models use the same port so client configs need no per-model tweaking.
 UNIFIED_PORT="${LLAMA_SERVER_PORT:-8080}"
 
 # ---------------------------------------------------------------------------
@@ -167,10 +166,6 @@ model_npredict() {
     lfm25_24b) echo "-1" ;;
     lfm25_1_2b) echo "-1" ;;
   esac
-}
-
-model_port() {
-  echo "$UNIFIED_PORT"
 }
 
 # Per-model hyperparameters
@@ -434,15 +429,16 @@ start_server() {
 
   log "Starting llama-server ($(model_name "$key"))…"
   log "  Model: $model_dir/$model_file"
-  log "  Port:  $(model_port "$key")"
+  log "  Port:  $UNIFIED_PORT"
   log "  Context: $(model_context "$key")"
   log "  Backend: Metal"
 
-  local mmproj_args=()
-  if [[ -s "$model_dir/$mmproj_file" ]]; then
-    mmproj_args=(--mmproj "$model_dir/$mmproj_file")
+  local mmproj_arg=""
+  if [[ -n "$mmproj_file" ]] && [[ -s "$model_dir/$mmproj_file" ]]; then
+    mmproj_arg="--mmproj \"$model_dir/$mmproj_file\""
+    log "  mmproj: $mmproj_file"
   else
-    log "  mmproj not found — running text-only."
+    [[ -n "$mmproj_file" ]] && log "  mmproj: not found — running text-only." || log "  mmproj: not needed (text-only model)."
   fi
 
   case "$key" in
@@ -452,7 +448,7 @@ start_server() {
         log "  MTP: on (draft-mtp, mtp-gemma-4-26B-A4B-it.gguf)"
         exec llama-server \
           -m "$model_dir/$model_file" \
-          ${mmproj_args[@]+"${mmproj_args[@]}"} \
+          $mmproj_arg \
           --spec-type draft-mtp --spec-draft-model "$model_dir/mtp-gemma-4-26B-A4B-it.gguf" \
           --alias "$key" \
           --jinja \
@@ -470,13 +466,13 @@ start_server() {
           --top-p "$(model_top_p "$key")" \
           --top-k "$(model_top_k "$key")" \
           --host 0.0.0.0 \
-          --port "$(model_port "$key")" \
+          --port "$UNIFIED_PORT" \
           --n-gpu-layers 999
       else
         log "  MTP: off (draft not found)"
         exec llama-server \
           -m "$model_dir/$model_file" \
-          ${mmproj_args[@]+"${mmproj_args[@]}"} \
+          $mmproj_arg \
           --alias "$key" \
           --jinja \
           --reasoning-budget 0 \
@@ -493,7 +489,7 @@ start_server() {
           --top-p "$(model_top_p "$key")" \
           --top-k "$(model_top_k "$key")" \
           --host 0.0.0.0 \
-          --port "$(model_port "$key")" \
+          --port "$UNIFIED_PORT" \
           --n-gpu-layers 999
       fi
       ;;
@@ -503,7 +499,7 @@ start_server() {
         log "  MTP: on (draft-mtp, Qwen3.6-35B-A3B-MTP-draft.gguf)"
         exec llama-server \
           -m "$model_dir/$model_file" \
-          ${mmproj_args[@]+"${mmproj_args[@]}"} \
+          $mmproj_arg \
           --spec-type draft-mtp --spec-draft-model "$model_dir/Qwen3.6-35B-A3B-MTP-draft.gguf" \
           --alias "$key" \
           --jinja \
@@ -521,13 +517,13 @@ start_server() {
           --top-p "$(model_top_p "$key")" \
           --top-k "$(model_top_k "$key")" \
           --host 0.0.0.0 \
-          --port "$(model_port "$key")" \
+          --port "$UNIFIED_PORT" \
           --n-gpu-layers 999
       else
         log "  MTP: off (draft not found)"
         exec llama-server \
           -m "$model_dir/$model_file" \
-          ${mmproj_args[@]+"${mmproj_args[@]}"} \
+          $mmproj_arg \
           --alias "$key" \
           --jinja \
           --reasoning-budget 0 \
@@ -544,7 +540,7 @@ start_server() {
           --top-p "$(model_top_p "$key")" \
           --top-k "$(model_top_k "$key")" \
           --host 0.0.0.0 \
-          --port "$(model_port "$key")" \
+          --port "$UNIFIED_PORT" \
           --n-gpu-layers 999
       fi
       ;;
@@ -552,7 +548,7 @@ start_server() {
       # No MTP support — single command path
       exec llama-server \
         -m "$model_dir/$model_file" \
-        ${mmproj_args[@]+"${mmproj_args[@]}"} \
+        $mmproj_arg \
         --alias "$key" \
         --jinja \
         --reasoning-budget 0 \
@@ -569,7 +565,7 @@ start_server() {
         --top-p "$(model_top_p "$key")" \
         --top-k "$(model_top_k "$key")" \
         --host 0.0.0.0 \
-        --port "$(model_port "$key")" \
+        --port "$UNIFIED_PORT" \
         --n-gpu-layers 999
       ;;
     *)
@@ -587,19 +583,20 @@ show_menu() {
   echo "  AI-Builder — llama.cpp Server (macOS)" >&2
   echo "============================================" >&2
   echo "" >&2
-  echo "  1) Ministral-3-14B       (port 8080, 256K ctx)" >&2
-  echo "  2) Devstral-Small-2-24B  (port 8080, 256K ctx)" >&2
-  echo "  3) Gemma-4-26B-A4B-it    (port 8080, 256K ctx, MTP)" >&2
-  echo "  4) Gemma-4-E4B-it       (port 8080, 128K ctx)" >&2
-  echo "  5) Gemma-4-E2B-it       (port 8080, 128K ctx)" >&2
-  echo "  6) Qwen3.6-35B-A3B      (port 8080, 256K ctx, MTP)" >&2
-  echo "  8) LFM2.5-24B-A2B       (port 8080, 128K ctx)" >&2
-  echo "  9) LFM2.5-1.2B-Instruct (port 8080, 32K ctx)" >&2
+  echo "  1) Ministral-3-14B       (256K ctx)" >&2
+  echo "  2) Devstral-Small-2-24B  (256K ctx)" >&2
+  echo "  3) Gemma-4-26B-A4B-it    (256K ctx, MTP)" >&2
+  echo "  4) Gemma-4-E4B-it       (128K ctx)" >&2
+  echo "  5) Gemma-4-E2B-it       (128K ctx)" >&2
+  echo "  6) Qwen3.6-35B-A3B      (256K ctx, MTP)" >&2
+  echo "  8) LFM2.5-24B-A2B       (128K ctx)" >&2
+  echo "  9) LFM2.5-1.2B-Instruct (32K ctx)" >&2
   echo "  7) Download ALL models" >&2
   echo "  0) Exit" >&2
   echo "" >&2
-  echo "  Or run: $0 <ministral|devstral|gemma4|gemma4_small|gemma4_e2b|qwen36|lfm25_24b|lfm25_1_2b|all>" >&2
+  echo "  (all models use the same port: $UNIFIED_PORT)" >&2
   echo "" >&2
+  echo "  Or run: $0 <ministral|devstral|gemma4|gemma4_small|gemma4_e2b|qwen36|lfm25_24b|lfm25_1_2b|all>" >&2
 
   local choice
   while true; do

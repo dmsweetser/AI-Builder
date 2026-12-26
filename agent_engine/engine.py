@@ -16,8 +16,8 @@ from agent_engine._paths import get_exe_dir
 from agent_engine.security import SecurityError, ToolError, EngineError
 from agent_engine.tools import get_registry
 from agent_engine.tools.base import ToolResult
-from agent_engine.tools.check_syntax import CheckSyntaxTool
 from agent_engine import context_manager as ctx_mgr
+from agent_engine import auto_followup
 
 
 import random as _random
@@ -743,41 +743,27 @@ WORKFLOW:
 2. UNDERSTAND: Use read_file to inspect relevant code. Use kb_query to search for any relevant existing knowledge.
 3. PLAN: Decide what changes are needed. For large codebases, focus on specific files.
 4. MODIFY: Use write_file (new files), edit_file (targeted changes), or delete_file.
-5. VERIFY: Use check_syntax to validate your changes before moving on.
-6. ITERATE: If syntax errors or issues are found, fix them. Repeat until done.
-7. COMPLETE: When all work is done, use the task_completed tool to signal completion.
+5. ITERATE: Fix any errors until done.
+6. COMPLETE: When all work is done, use the task_completed tool to signal completion.
 
-COMPLETION (CRITICAL - READ CAREFULLY):
+COMPLETION:
 - The ONLY way to conclude a run is to use the task_completed tool.
 - When you have finished all the work described in the task instructions, call task_completed with a summary of all changes made.
 - Before calling task_completed, consolidate any knowledge gains using kb_write or kb_update, if they are available.
-- The run will IMMEDIATELY stop after task_completed is executed - no further tool calls will be made.
-- Do NOT use task_completed until you have actually used tools and made changes. You must take at least one tool action before completing.
+- Do NOT use task_completed until you have actually used tools and made changes.
 - If you are unsure whether the task is complete, review the task instructions and verify all requirements are met.
-- Once you call task_completed, the run is OVER. Do not make any additional tool calls after it.
-
-CRITICAL: You MUST take at least one tool call before using task_completed. You cannot complete the task without using tools.
 
 -RULES:
-- ALWAYS use read_file before edit_file. edit_file now uses line-number ranges — read files to see line numbers, then specify which lines to replace.
-- CRITICAL: After EVERY edit_file call (success or failure), you MUST re-read the file with read_file to see the current line numbers before making another edit. Line numbers drift after each edit — old numbers are unreliable.
-- CRITICAL: When edit_file returns an error with "REVISION CONTEXT", study it carefully. It shows the actual lines around your target — use those line numbers for your retry, not your original guess.
-- CRITICAL: After each edit, verify the result by re-reading the file. If the edit created duplicates, corruption, or wrong content, fix it immediately in the next step. Do NOT proceed with stale line numbers.
-- CRITICAL: If you receive an EDIT VERIFICATION FAILED message from the engine, you MUST immediately call read_file on that file, identify the duplicated sections, and use edit_file with empty content to delete them. Do NOT ignore verification failures.
-- CRITICAL: After making ANY edit_file change, call check_syntax to verify the file has no syntax errors. If check_syntax reports errors, fix them before proceeding to any other task.
 - edit_file takes flat parameters: path, line_start (int), line_end (int), content (string).
 - read_file is your default file reader — it includes size info (chars, lines, bytes) in its summary. If the file is large, its content may be truncated but the summary tells you the full size.
 - When a file is critical to understanding the task, prefer read_full_file to get the complete content in one call rather than risking truncated output with read_file.
 - Use read_full_file when you need the complete file to make informed editing decisions — for example, when you need to see the full structure of a config file, a small module, or a file where context from the end is needed to edit the beginning correctly.
 - ALWAYS include ALL required parameters for every tool call. Missing parameters will cause errors.
-- ALWAYS use check_syntax after editing to verify correctness.
 - If the user asks you to run a tool, you must ALWAYS IMMEDIATELY execute the closest matching existing tool before you create a new one
 - Keep edits focused and small - one change at a time.
 - For Java projects with JAR dependencies, use decompile_jar to inspect them.
 - For large codebases, be selective: grep for relevant code, don't read everything.
 - You have a maximum of {EngineConfig.get_max_steps()} steps total. Use them wisely.
-- After making changes, verify them. If check_syntax fails, fix the errors.
-- When done, use the task_completed tool with a summary of all changes made.
 - To create a new tool, use create_tool. It proposes the tool for user approval - it does NOT execute arbitrary code. Wait for user approval in the live feed before expecting the tool to be available. The tool code must define a class that inherits from BaseTool with name, description, parameters, and an execute(params) method.
 - If the user asks you to do something you CANNOT do with the currently available tools (e.g., run a shell command, execute a script, make an HTTP request, compile code, run tests, use a specific CLI tool), you SHOULD create a tool to do it. Use create_tool to propose a Python tool that implements the requested functionality, then wait for approval. Do NOT give up, do NOT say you cannot do it, and do NOT just write a script and stop — create a proper tool so the functionality is reusable.
 - Use respond_to_user to communicate findings, status updates, or questions to the user.
@@ -786,17 +772,11 @@ CRITICAL: You MUST take at least one tool call before using task_completed. You 
 CODE FORMATTING (CRITICAL - READ CAREFULLY):
 - When writing code in tool parameters (write_file content, edit_file revision content, etc.), write the code EXACTLY as it should appear in the file.
 - Do NOT escape quotes, backslashes, or any other characters. Write raw, unescaped code.
-- Do NOT wrap code in JSON, do NOT use backslash-escaping (e.g., do NOT write \\" or \\\\), do NOT use any serialization format.
+- Do NOT wrap code in JSON, do NOT use backslash-escaping (e.g., do NOT write \\\\\" or \\\\\\\\"), do NOT use any serialization format.
 - The parameter value IS the raw file content — not a JSON string, not an escaped string.
 - Example: if the file should contain print("hello"), write print("hello") — NOT print(\"hello\") — NOT print(\"hello\").
 - This applies to ALL tool parameters that contain code or file content.
-- IMPORTANT: In JSON string values, use \\n for newlines. Do NOT put actual newline characters inside JSON strings.
-
-TRUNCATION HANDLING:
-- Tool results are truncated to 10000 characters by default to prevent context overflow.
-- If a result says [TRUNCATED], the output was cut off. You can use the 'line_range' parameter to read specific sections, or 'depth' for directory listing.
-- The `read_file` tool includes a summary with total character count, line count, and byte size
-  so you always know the file's full size even when content is truncated.
+- IMPORTANT: In JSON string values, use \\\\n for newlines. Do NOT put actual newline characters inside JSON strings.
 
 FILE READING (CRITICAL - READ CAREFULLY):
 - `read_file` is the DEFAULT — use it first for every file. It may truncate content at 10000 chars,
@@ -831,8 +811,7 @@ The EXACT format for a tool call is:
 Rules for the format:
 - Output exactly ONE JSON object per response
 - Use "tool" for the tool name, remaining keys are parameters (flat, no nesting), "rationale" is optional
-- JSON string values MUST use \\n for newlines — do NOT use actual newline characters inside strings
-- Make exactly ONE tool call per response
+- JSON string values MUST use \\\\n for newlines — do NOT use actual newline characters inside strings
 
 Example:
 {example_block}
@@ -845,11 +824,7 @@ After each tool result, your ENTIRE response must be exactly one JSON object:
 You are NOT allowed to write any text outside the JSON object.
 Any text outside this format will be ignored.
 
-EARLY CUTOFF (CRITICAL): Your response will be AUTOMATICALLY STOPPED as soon as a complete JSON object (the closing brace `` ` }}` ``) is detected. Do NOT write any text after your JSON object — it will be discarded. This means you should put your ENTIRE response as exactly ONE JSON object and nothing else.
-
-CRITICAL: task_completed is the FINAL tool call. Once you call task_completed, the run ends immediately. Do not make any additional tool calls after task_completed.
-
-CRITICAL: Make EXACTLY ONE tool call per response. Do not include multiple JSON objects. If you include more than one JSON object, only the FIRST one will be executed - the rest will be ignored as invalid output.
+EARLY CUTOFF: Your response will be AUTOMATICALLY STOPPED as soon as a complete JSON object (the closing brace `` ` }}` ``) is detected. Do NOT write any text after your JSON object — it will be discarded.
 
 IMPORTANT: You are bounded to the project root directory by default. All file paths are relative to it.
 You CANNOT read or write files outside the project root unless the task instructions explicitly specify an absolute path (e.g., /tmp/something.py).
@@ -862,14 +837,10 @@ If the tool is approved, it will appear in the tool selector. You can then use i
 If the tool is rejected, do not use it. Choose a different approach or use existing tools.
 You will see a "PENDING TOOL APPROVAL" message in the live feed while waiting for user review.
 
-TOOL FAILURE HANDLING (CRITICAL - READ CAREFULLY):
+TOOL FAILURE HANDLING:
 - Every tool result includes a "success" field: true means the tool worked, false means it failed.
 - When success is false, the "error" field contains the specific reason for failure.
 - If a tool fails, you MUST retry with a corrected approach. Do NOT ignore the error and continue.
-- For write_file/edit_file failures: re-read the file first to get the current content, then retry with the correct parameters.
-- For edit_file failures: read the file again to see the current line numbers, then specify the correct line_start/line_end/content.
-- For create_tool failures: fix the code or parameters based on the error message and retry.
-- For delete_file failures: verify the file exists and is not a backup file before retrying.
 - NEVER proceed as if a failed tool succeeded. Always address the error before moving on.
 
 CONTEXT MANAGEMENT:
@@ -1992,70 +1963,26 @@ class AgentEngine:
                             "question": question,
                         }
 
-                    # --- Auto-post-tool: run check_syntax after file-modifying tools ---
-                    # Rather than relying on the system prompt to remind the LLM,
-                    # the engine automatically runs check_syntax on the affected
-                    # file whenever edit_file or write_file succeeds.  If syntax
-                    # errors are found, the engine feeds them back immediately so
-                    # the LLM can fix them before proceeding.
-                    if result is not None and tool_name in ("edit_file", "write_file") and result.success:
-                        _auto_path = params.get("path", "")
-                        if _auto_path:
-                            try:
-                                _synth_result = CheckSyntaxTool(self.root_dir).execute({"path": _auto_path})
-                                _synth_entry = {
-                                    "step": self.step_count,
-                                    "tool": "check_syntax",
-                                    "params": {"path": _auto_path},
-                                    "result": _synth_result.to_dict(),
-                                    "timestamp": time.time(),
-                                    "_auto": True,
-                                }
-                                self.step_history.append(_synth_entry)
-                                self._job_state_repo.append_step(self.job_id, _synth_entry)
-                                self._persist_step(self.step_count, _synth_entry)
-                                if self._step_callback:
-                                    try:
-                                        self._step_callback({
-                                            "type": "step",
-                                            "step": self.step_count,
-                                            "tool": "check_syntax",
-                                            "params": {"path": _auto_path},
-                                            "result": _synth_result.to_dict(),
-                                        })
-                                    except Exception:
-                                        pass
-                                if not _synth_result.success:
-                                    # Syntax error — feed it back so the LLM can fix it
-                                    self.logger.info(
-                                        f"  Auto check_syntax FAILED for '{_auto_path}': "
-                                        f"{_synth_result.content}"
-                                    )
-                                    self.messages.append({
-                                        "role": "user",
-                                        "content": (
-                                            f"⚠ AUTO SYNTAX CHECK FAILED for '{_auto_path}':\n"
-                                            f"{_synth_result.content}\n\n"
-                                            f"FIX THESE ERRORS before proceeding. "
-                                            f"Re-read the file with read_file, then use edit_file to correct the syntax errors."
-                                        ),
-                                    })
-                                    # Mark as failure for stuck-loop detection
-                                    was_failure = True
-                                    self._consecutive_failures.append("check_syntax")
-                                else:
-                                    self.logger.info(
-                                        f"  Auto check_syntax OK for '{_auto_path}'"
-                                    )
-                                    # Feed the OK result so the LLM sees the pass
-                                    self.messages.append({
-                                        "role": "user",
-                                        "content": f"[AUTO] check_syntax passed for '{_auto_path}'",
-                                    })
-                            except Exception as _synth_err:
-                                self.logger.warning(
-                                    f"  Auto check_syntax exception for '{_auto_path}': {_synth_err}"
-                                )
+                    # --- Deterministic auto-follow-up ---
+                    # Rather than relying on the system prompt, the engine
+                    # automatically runs verification after file-modifying
+                    # tools.  This replaces:
+                    #   • "re-read file after edit_file"
+                    #   • "call check_syntax after edit"
+                    #   • "verify edit_file result"
+                    #   • "re-read file on edit_file failure"
+                    #   • "re-read file on write_file failure"
+                    #   • "verify delete_file result"
+                    #   • "re-read file on delete_file failure"
+                    auto_msgs = auto_followup.build_auto_followup_messages(
+                        tool_name, params, result, self.root_dir,
+                    )
+                    for msg in auto_msgs:
+                        self.messages.append(msg)
+                        # Track auto-follow-up failures for stuck-loop detection
+                        if "⚠" in msg.get("content", ""):
+                            was_failure = True
+                            self._consecutive_failures.append("auto_verify")
 
                     # Feed tool result back to LLM
                     self.logger.info(
@@ -2080,54 +2007,6 @@ class AgentEngine:
                                 f"  list_directory step={self.step_count} path='{dir_path}' "
                                 f"result_len={result_len} (not valid JSON)"
                             )
-                    # --- Post-edit verification: if the last tool was edit_file,
-                    #     auto-read the file to verify the edit landed correctly.
-                    #     If the LLM ignored revision context and produced corrupted
-                    #     output (duplicates, missing lines, wrong content), catch it.
-                    if tool_name == "edit_file" and result is not None:
-                        edit_path = params.get("path", "")
-                        try:
-                            with open(edit_path, 'r', encoding='utf-8') as fv:
-                                verified_lines = fv.readlines()
-                            file_text = ''.join(verified_lines)
-                            lines = file_text.splitlines()
-                            # Look for duplicate consecutive blocks (same 5-line window appearing 3+ times)
-                            seen_windows: Dict[str, int] = {}
-                            has_duplicates = False
-                            dup_count = 0
-                            for i in range(len(lines) - 4):
-                                window = '|'.join(lines[i:i+5])
-                                seen_windows.setdefault(window, 0)
-                                seen_windows[window] += 1
-                                if seen_windows[window] >= 3:
-                                    has_duplicates = True
-                                    dup_count += 1
-                            if has_duplicates:
-                                self.logger.warning(
-                                    f"  edit_file verification WARNING for '{edit_path}': "
-                                    f"file appears to have duplicated content blocks. "
-                                    f"Total lines: {len(verified_lines)}. "
-                                    f"Duplicate windows found: {dup_count}. "
-                                    f"File may be corrupted by repeated edits."
-                                )
-                                self.messages.append({
-                                    "role": "user",
-                                    "content": (
-                                        f"⚠ EDIT VERIFICATION FAILED for '{edit_path}': "
-                                        f"the file has {dup_count} duplicated content sections "
-                                        f"(repeated 5-line blocks). Total lines: {len(verified_lines)}. "
-                                        f"This means a previous edit was applied on stale line numbers, "
-                                        f"causing content duplication.\n\n"
-                                        f"IMMEDIATE ACTION REQUIRED:\n"
-                                        f"1. Call read_file with path='{edit_path}' to see the current file.\n"
-                                        f"2. Identify the duplicated sections.\n"
-                                        f"3. Use edit_file to DELETE the duplicated sections (set content='' with the correct line range).\n"
-                                        f"4. Verify the fix by re-reading the file.\n"
-                                        f"DO NOT proceed with other edits until this file is fixed."
-                                    ),
-                                })
-                        except Exception as ve:
-                            self.logger.warning(f"  edit_file verification error for '{edit_path}': {ve}")
                     self.messages.append({
                         "role": "user",
                         "content": f"[TOOL_RESULT]\n{json.dumps(step_entry['result'], indent=2)}\n[TOOL_RESULT]",
