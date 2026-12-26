@@ -759,6 +759,9 @@ CRITICAL: You MUST take at least one tool call before using task_completed. You 
 
 -RULES:
 - ALWAYS use read_file before edit_file. edit_file now uses line-number ranges — read files to see line numbers, then specify which lines to replace.
+- CRITICAL: After EVERY edit_file call (success or failure), you MUST re-read the file with read_file to see the current line numbers before making another edit. Line numbers drift after each edit — old numbers are unreliable.
+- CRITICAL: When edit_file returns an error with "REVISION CONTEXT", study it carefully. It shows the actual lines around your target — use those line numbers for your retry, not your original guess.
+- CRITICAL: After each edit, verify the result by re-reading the file. If the edit created duplicates, corruption, or wrong content, fix it immediately in the next step. Do NOT proceed with stale line numbers.
 - edit_file takes flat parameters: path, line_start (int), line_end (int), content (string).
 - read_file is your default file reader — it includes size info (chars, lines, bytes) in its summary. If the file is large, its content may be truncated but the summary tells you the full size.
 - When a file is critical to understanding the task, prefer read_full_file to get the complete content in one call rather than risking truncated output with read_file.
@@ -1944,6 +1947,47 @@ class AgentEngine:
                                 f"  list_directory step={self.step_count} path='{dir_path}' "
                                 f"result_len={result_len} (not valid JSON)"
                             )
+                    # --- Post-edit verification: if the last tool was edit_file,
+                    #     auto-read the file to verify the edit landed correctly.
+                    #     If the LLM ignored revision context and produced corrupted
+                    #     output (duplicates, missing lines, wrong content), catch it.
+                    if tool_name == "edit_file" and result is not None:
+                        edit_path = params.get("path", "")
+                        try:
+                            with open(edit_path, 'r', encoding='utf-8') as fv:
+                                verified_lines = fv.readlines()
+                            file_text = ''.join(verified_lines)
+                            lines = file_text.splitlines()
+                            # Look for duplicate consecutive blocks (same 5-line window appearing 3+ times)
+                            seen_windows: Dict[str, int] = {}
+                            has_duplicates = False
+                            for i in range(len(lines) - 4):
+                                window = '|'.join(lines[i:i+5])
+                                seen_windows.setdefault(window, 0)
+                                seen_windows[window] += 1
+                                if seen_windows[window] >= 3:
+                                    has_duplicates = True
+                                    break
+                            if has_duplicates:
+                                self.logger.warning(
+                                    f"  edit_file verification WARNING for '{edit_path}': "
+                                    f"file appears to have duplicated content blocks. "
+                                    f"Total lines: {len(verified_lines)}. "
+                                    f"File may be corrupted by repeated edits."
+                                )
+                                self.messages.append({
+                                    "role": "user",
+                                    "content": (
+                                        f"⚠ EDIT VERIFICATION WARNING for '{edit_path}': "
+                                        f"file appears to have duplicated content (detected repeated 5-line blocks). "
+                                        f"Total lines: {len(verified_lines)}. "
+                                        f"This usually means a previous edit was applied on stale line numbers, "
+                                        f"causing content duplication. Read the file with read_file to see the current state, "
+                                        f"then fix any corrupted or duplicated sections."
+                                    ),
+                                })
+                        except Exception as ve:
+                            self.logger.warning(f"  edit_file verification error for '{edit_path}': {ve}")
                     self.messages.append({
                         "role": "user",
                         "content": f"[TOOL_RESULT]\n{json.dumps(step_entry['result'], indent=2)}\n[TOOL_RESULT]",
