@@ -2,7 +2,7 @@
 REM ===========================================================================
 REM AI-Builder -- llama.cpp Server (Windows) -- Consolidated
 REM Single entry point for all models. Menu-driven or command-line.
-REM No model variables, no functions. Everything literal. TLS ignored (-k).
+REM mmproj is OPTIONAL — never errors if missing.
 REM ===========================================================================
 
 setlocal enabledelayedexpansion
@@ -86,12 +86,13 @@ if "%CHOICE%"=="" (
   echo   4) Gemma-4-E4B-it        (128K ctx, Q4_K_M)
   echo   5) Gemma-4-E2B-it        (128K ctx, Q4_K_M)
   echo   6) Qwen3.6-35B-A3B       (256K ctx, IQ4_XS, MTP)
-  echo   7) Download ALL models
+  echo   7) LFM3-VL-2B            (128K ctx, BF16, vision)
+  echo   8) Download ALL models
   echo   0) Exit
   echo.
-  echo   Or run: llama_server_windows.bat ^<ministral^|devstral^|gemma4^|gemma4_small^|gemma4_e2b^|qwen36^|all^>
+  echo   Or run: llama_server_windows.bat ^<ministral^|devstral^|gemma4^|gemma4_small^|gemma4_e2b^|qwen36^|lfm3vl^|all^>
   echo.
-  set /p "CHOICE=Select model [1-7, 0=exit]: "
+  set /p "CHOICE=Select model [1-8, 0=exit]: "
 )
 
 set "KEY="
@@ -101,13 +102,15 @@ if "%CHOICE%"=="3" set "KEY=gemma4"
 if "%CHOICE%"=="4" set "KEY=gemma4_small"
 if "%CHOICE%"=="5" set "KEY=gemma4_e2b"
 if "%CHOICE%"=="6" set "KEY=qwen36"
-if "%CHOICE%"=="7" set "KEY=all"
+if "%CHOICE%"=="7" set "KEY=lfm3vl"
+if "%CHOICE%"=="8" set "KEY=all"
 if "%CHOICE%"=="ministral" set "KEY=ministral"
 if "%CHOICE%"=="devstral" set "KEY=devstral"
 if "%CHOICE%"=="gemma4" set "KEY=gemma4"
 if "%CHOICE%"=="gemma4_small" set "KEY=gemma4_small"
 if "%CHOICE%"=="gemma4_e2b" set "KEY=gemma4_e2b"
 if "%CHOICE%"=="qwen36" set "KEY=qwen36"
+if "%CHOICE%"=="lfm3vl" set "KEY=lfm3vl"
 if "%CHOICE%"=="all" set "KEY=all"
 if "%CHOICE%"=="0" ( echo [llama_server] Goodbye. & exit /b 0 )
 
@@ -123,6 +126,7 @@ if "%KEY%"=="all" (
   call :download_gemma4_small
   call :download_gemma4_e2b
   call :download_qwen36
+  call :download_lfm3vl
   echo [llama_server] All models downloaded. Use this script to start a server.
   exit /b 0
 )
@@ -134,6 +138,7 @@ if "%KEY%"=="gemma4" call :download_gemma4
 if "%KEY%"=="gemma4_small" call :download_gemma4_small
 if "%KEY%"=="gemma4_e2b" call :download_gemma4_e2b
 if "%KEY%"=="qwen36" call :download_qwen36
+if "%KEY%"=="lfm3vl" call :download_lfm3vl
 
 REM Set PATH and start
 set "PATH=%LLAMA_DIR%;%PATH%"
@@ -144,12 +149,14 @@ if "%KEY%"=="gemma4" goto :start_gemma4
 if "%KEY%"=="gemma4_small" goto :start_gemma4_small
 if "%KEY%"=="gemma4_e2b" goto :start_gemma4_e2b
 if "%KEY%"=="qwen36" goto :start_qwen36
+if "%KEY%"=="lfm3vl" goto :start_lfm3vl
 
 echo [error] Unknown model: %KEY%
 exit /b 1
 
 REM ===========================================================================
 REM Download helpers
+REM mmproj is OPTIONAL — never errors if download fails.
 REM ===========================================================================
 :download_ministral
 if not exist "%~dp0models\Ministral-3-14B-Instruct-2512-Q4_K_M" mkdir "%~dp0models\Ministral-3-14B-Instruct-2512-Q4_K_M"
@@ -158,7 +165,7 @@ if not exist "%~dp0models\Ministral-3-14B-Instruct-2512-Q4_K_M\Ministral-3-14B-I
   curl -fSL -k -C - -o "%~dp0models\Ministral-3-14B-Instruct-2512-Q4_K_M\Ministral-3-14B-Instruct-2512-Q4_K_M.gguf" "https://huggingface.co/unsloth/Ministral-3-14B-Instruct-2512-GGUF/resolve/main/Ministral-3-14B-Instruct-2512-Q4_K_M.gguf?download=true" || ( echo [error] Model download failed. & exit /b 1 )
 ) else ( echo [llama_server] Ministral-3-14B model already present. )
 if not exist "%~dp0models\Ministral-3-14B-Instruct-2512-Q4_K_M\mmproj-F16.gguf" (
-  curl -fSL -k -C - -o "%~dp0models\Ministral-3-14B-Instruct-2512-Q4_K_M\mmproj-F16.gguf" "https://huggingface.co/unsloth/Ministral-3-14B-Instruct-2512-GGUF/resolve/main/mmproj-F16.gguf?download=true" || ( echo [warn] mmproj failed -- text-only. )
+  curl -fSL -k -C - -o "%~dp0models\Ministral-3-14B-Instruct-2512-Q4_K_M\mmproj-F16.gguf" "https://huggingface.co/unsloth/Ministral-3-14B-Instruct-2512-GGUF/resolve/main/mmproj-F16.gguf?download=true" 2>nul || ( echo [llama_server] Ministral mmproj not available — text-only. )
 ) else ( echo [llama_server] Ministral mmproj already present. )
 goto :eof
 
@@ -169,7 +176,7 @@ if not exist "%~dp0models\Devstral-Small-2-24B-Instruct-2512-Q4_K_M\Devstral-Sma
   curl -fSL -k -C - -o "%~dp0models\Devstral-Small-2-24B-Instruct-2512-Q4_K_M\Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf" "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf?download=true" || ( echo [error] Model download failed. & exit /b 1 )
 ) else ( echo [llama_server] Devstral-Small-2-24B model already present. )
 if not exist "%~dp0models\Devstral-Small-2-24B-Instruct-2512-Q4_K_M\mmproj-F32.gguf" (
-  curl -fSL -k -C - -o "%~dp0models\Devstral-Small-2-24B-Instruct-2512-Q4_K_M\mmproj-F32.gguf" "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/mmproj-F32.gguf?download=true" || ( echo [warn] mmproj failed -- text-only. )
+  curl -fSL -k -C - -o "%~dp0models\Devstral-Small-2-24B-Instruct-2512-Q4_K_M\mmproj-F32.gguf" "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/mmproj-F32.gguf?download=true" 2>nul || ( echo [llama_server] Devstral mmproj not available — text-only. )
 ) else ( echo [llama_server] Devstral mmproj already present. )
 goto :eof
 
@@ -180,10 +187,10 @@ if not exist "%~dp0models\gemma-4-26B-A4B-it-UD-Q4_K_M\gemma-4-26B-A4B-it-UD-Q4_
   curl -fSL -k -C - -o "%~dp0models\gemma-4-26B-A4B-it-UD-Q4_K_M\gemma-4-26B-A4B-it-UD-Q4_K_M.gguf" "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf?download=true" || ( echo [error] Model download failed. & exit /b 1 )
 ) else ( echo [llama_server] Gemma-4-26B-A4B model already present. )
 if not exist "%~dp0models\gemma-4-26B-A4B-it-UD-Q4_K_M\mmproj-F32.gguf" (
-  curl -fSL -k -C - -o "%~dp0models\gemma-4-26B-A4B-it-UD-Q4_K_M\mmproj-F32.gguf" "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/mmproj-F32.gguf?download=true" || ( echo [warn] mmproj failed -- text-only. )
+  curl -fSL -k -C - -o "%~dp0models\gemma-4-26B-A4B-it-UD-Q4_K_M\mmproj-F32.gguf" "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/mmproj-F32.gguf?download=true" 2>nul || ( echo [llama_server] Gemma-4 mmproj not available — text-only. )
 ) else ( echo [llama_server] Gemma-4 mmproj already present. )
 if not exist "%~dp0models\gemma-4-26B-A4B-it-UD-Q4_K_M\mtp-gemma-4-26B-A4B-it.gguf" (
-  curl -fSL -k -C - -o "%~dp0models\gemma-4-26B-A4B-it-UD-Q4_K_M\mtp-gemma-4-26B-A4B-it.gguf" "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/mtp-gemma-4-26B-A4B-it.gguf?download=true" || ( echo [warn] MTP draft failed. )
+  curl -fSL -k -C - -o "%~dp0models\gemma-4-26B-A4B-it-UD-Q4_K_M\mtp-gemma-4-26B-A4B-it.gguf" "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/mtp-gemma-4-26B-A4B-it.gguf?download=true" 2>nul || ( echo [llama_server] Gemma-4 MTP draft not available. )
 ) else ( echo [llama_server] Gemma-4 MTP draft already present. )
 goto :eof
 
@@ -194,7 +201,7 @@ if not exist "%~dp0models\gemma-4-E4B-it-Q4_K_M\gemma-4-E4B-it-Q4_K_M.gguf" (
   curl -fSL -k -C - -o "%~dp0models\gemma-4-E4B-it-Q4_K_M\gemma-4-E4B-it-Q4_K_M.gguf" "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf?download=true" || ( echo [error] Model download failed. & exit /b 1 )
 ) else ( echo [llama_server] Gemma-4-E4B-it model already present. )
 if not exist "%~dp0models\gemma-4-E4B-it-Q4_K_M\mmproj-F16.gguf" (
-  curl -fSL -k -C - -o "%~dp0models\gemma-4-E4B-it-Q4_K_M\mmproj-F16.gguf" "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/mmproj-F16.gguf?download=true" || ( echo [warn] mmproj failed -- text-only. )
+  curl -fSL -k -C - -o "%~dp0models\gemma-4-E4B-it-Q4_K_M\mmproj-F16.gguf" "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/mmproj-F16.gguf?download=true" 2>nul || ( echo [llama_server] Gemma-4-E4B mmproj not available — text-only. )
 ) else ( echo [llama_server] Gemma-4-E4B mmproj already present. )
 goto :eof
 
@@ -205,7 +212,7 @@ if not exist "%~dp0models\gemma-4-E2B-it-Q4_K_M\gemma-4-E2B-it-Q4_K_M.gguf" (
   curl -fSL -k -C - -o "%~dp0models\gemma-4-E2B-it-Q4_K_M\gemma-4-E2B-it-Q4_K_M.gguf" "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf?download=true" || ( echo [error] Model download failed. & exit /b 1 )
 ) else ( echo [llama_server] Gemma-4-E2B-it model already present. )
 if not exist "%~dp0models\gemma-4-E2B-it-Q4_K_M\mmproj-F16.gguf" (
-  curl -fSL -k -C - -o "%~dp0models\gemma-4-E2B-it-Q4_K_M\mmproj-F16.gguf" "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/mmproj-F16.gguf?download=true" || ( echo [warn] mmproj failed -- text-only. )
+  curl -fSL -k -C - -o "%~dp0models\gemma-4-E2B-it-Q4_K_M\mmproj-F16.gguf" "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/mmproj-F16.gguf?download=true" 2>nul || ( echo [llama_server] Gemma-4-E2B mmproj not available — text-only. )
 ) else ( echo [llama_server] Gemma-4-E2B mmproj already present. )
 goto :eof
 
@@ -216,15 +223,27 @@ if not exist "%~dp0models\Qwen3.6-35B-A3B-UD-IQ4_XS\Qwen3.6-35B-A3B-UD-IQ4_XS.gg
   curl -fSL -k -C - -o "%~dp0models\Qwen3.6-35B-A3B-UD-IQ4_XS\Qwen3.6-35B-A3B-UD-IQ4_XS.gguf" "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf?download=true" || ( echo [error] Model download failed. & exit /b 1 )
 ) else ( echo [llama_server] Qwen3.6-35B-A3B model already present. )
 if not exist "%~dp0models\Qwen3.6-35B-A3B-UD-IQ4_XS\mmproj-F32.gguf" (
-  curl -fSL -k -C - -o "%~dp0models\Qwen3.6-35B-A3B-UD-IQ4_XS\mmproj-F32.gguf" "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/mmproj-F32.gguf?download=true" || ( echo [warn] mmproj failed -- text-only. )
+  curl -fSL -k -C - -o "%~dp0models\Qwen3.6-35B-A3B-UD-IQ4_XS\mmproj-F32.gguf" "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/mmproj-F32.gguf?download=true" 2>nul || ( echo [llama_server] Qwen3.6 mmproj not available — text-only. )
 ) else ( echo [llama_server] Qwen3.6 mmproj already present. )
 if not exist "%~dp0models\Qwen3.6-35B-A3B-UD-IQ4_XS\Qwen3.6-35B-A3B-MTP-draft.gguf" (
-  curl -fSL -k -C - -o "%~dp0models\Qwen3.6-35B-A3B-UD-IQ4_XS\Qwen3.6-35B-A3B-MTP-draft.gguf" "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-MTP-draft.gguf?download=true" || ( echo [warn] MTP draft failed. )
+  curl -fSL -k -C - -o "%~dp0models\Qwen3.6-35B-A3B-UD-IQ4_XS\Qwen3.6-35B-A3B-MTP-draft.gguf" "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-MTP-draft.gguf?download=true" 2>nul || ( echo [llama_server] Qwen3.6 MTP draft not available. )
 ) else ( echo [llama_server] Qwen3.6 MTP draft already present. )
+goto :eof
+
+:download_lfm3vl
+if not exist "%~dp0models\LFM3-VL-2B" mkdir "%~dp0models\LFM3-VL-2B"
+if not exist "%~dp0models\LFM3-VL-2B\LFM3-VL-2B-BF16.gguf" (
+  echo [llama_server] Downloading LFM3-VL-2B model...
+  curl -fSL -k -C - -o "%~dp0models\LFM3-VL-2B\LFM3-VL-2B-BF16.gguf" "https://huggingface.co/LiquidAI/LFM3-VL-2B-GGUF/resolve/main/LFM3-VL-2B-BF16.gguf?download=true" || ( echo [error] Model download failed. & exit /b 1 )
+) else ( echo [llama_server] LFM3-VL-2B model already present. )
+if not exist "%~dp0models\LFM3-VL-2B\mmproj-LFM3-VL-2B-BF16.gguf" (
+  curl -fSL -k -C - -o "%~dp0models\LFM3-VL-2B\mmproj-LFM3-VL-2B-BF16.gguf" "https://huggingface.co/LiquidAI/LFM3-VL-2B-GGUF/resolve/main/mmproj-LFM3-VL-2B-BF16.gguf?download=true" 2>nul || ( echo [llama_server] LFM3-VL-2B mmproj not available — text-only. )
+) else ( echo [llama_server] LFM3-VL-2B mmproj already present. )
 goto :eof
 
 REM ===========================================================================
 REM Start helpers
+REM mmproj is OPTIONAL — only passed if the file exists.
 REM ===========================================================================
 :start_ministral
 set "MODEL_DIR=%~dp0models\Ministral-3-14B-Instruct-2512-Q4_K_M"
@@ -276,4 +295,12 @@ set "MTP="
 if exist "%MODEL_DIR%\Qwen3.6-35B-A3B-MTP-draft.gguf" set "MTP=--spec-type draft-mtp --spec-draft-model "%MODEL_DIR%\Qwen3.6-35B-A3B-MTP-draft.gguf""
 echo [llama_server] Starting llama-server (Qwen3.6-35B-A3B)...
 llama-server -m "%MODEL_DIR%\Qwen3.6-35B-A3B-UD-IQ4_XS.gguf" !MM! !MTP! --alias qwen36 --jinja --reasoning-budget 0 --reasoning off --chat-template-kwargs '{"enable_thinking":false}' --flash-attn on -c 262144 -n -1 --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 512 --ubatch-size 512 --temp 0.7 --top-p 0.9 --top-k 50 --host 0.0.0.0 --port 8080 !GPU!
+exit /b
+
+:start_lfm3vl
+set "MODEL_DIR=%~dp0models\LFM3-VL-2B"
+set "MM="
+if exist "%MODEL_DIR%\mmproj-LFM3-VL-2B-BF16.gguf" set "MM=--mmproj "%MODEL_DIR%\mmproj-LFM3-VL-2B-BF16.gguf""
+echo [llama_server] Starting llama-server (LFM3-VL-2B)...
+llama-server -m "%MODEL_DIR%\LFM3-VL-2B-BF16.gguf" !MM! --alias lfm3vl --jinja --reasoning-budget 0 --reasoning off --flash-attn on -c 131072 -n -1 --cache-type-k f16 --cache-type-v f16 --batch-size 512 --ubatch-size 512 --temp 0.1 --top-p 1.0 --top-k 50 --min-p 0.0 --repeat-penalty 1.1 --host 0.0.0.0 --port 8080 !GPU!
 exit /b

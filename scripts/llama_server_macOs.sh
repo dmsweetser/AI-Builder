@@ -15,12 +15,8 @@
 #   ./scripts/llama_server_macOs.sh gemma4_small # start Gemma-4-E4B-it
 #   ./scripts/llama_server_macOs.sh gemma4_e2b   # start Gemma-4-E2B-it
 #   ./scripts/llama_server_macOs.sh qwen36       # start Qwen3.6-35B-A3B
+#   ./scripts/llama_server_macOs.sh lfm3vl       # start LFM3-VL-2B
 #   ./scripts/llama_server_macOs.sh all          # download all models (don't start)
-#
-# NOTE: this revision runs on the stock macOS /bin/bash 3.2 — no Homebrew
-# bash required. bash 3.2 has no associative arrays, so the model tables
-# below are `case` lookups instead of `declare -A` maps; behaviour is
-# otherwise identical to the bash >= 4 version.
 # ============================================================================
 
 set -euo pipefail
@@ -43,195 +39,6 @@ LLAMACPP_TAG="b12387"
 UNIFIED_PORT="${LLAMA_SERVER_PORT:-8080}"
 
 # ---------------------------------------------------------------------------
-# Model keys
-# ---------------------------------------------------------------------------
-MODEL_KEYS="ministral devstral gemma4 gemma4_small gemma4_e2b qwen36"
-
-# ---------------------------------------------------------------------------
-# Model attribute lookup functions
-#
-# Each function takes a model key and echoes the attribute value.
-# Adding a model = add its key to MODEL_KEYS and one line to each lookup.
-# ---------------------------------------------------------------------------
-model_name() {
-  case "$1" in
-    ministral) echo "Ministral-3-14B" ;;
-    devstral)  echo "Devstral-Small-2-24B" ;;
-    gemma4)    echo "Gemma-4-26B-A4B" ;;
-    gemma4_small) echo "Gemma-4-E4B-it" ;;
-    gemma4_e2b)   echo "Gemma-4-E2B-it" ;;
-    qwen36)    echo "Qwen3.6-35B-A3B" ;;
-  esac
-}
-
-model_file() {
-  case "$1" in
-    ministral) echo "Ministral-3-14B-Instruct-2512-Q4_K_M.gguf" ;;
-    devstral)  echo "Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf" ;;
-    gemma4)    echo "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf" ;;
-    gemma4_small) echo "gemma-4-E4B-it-Q4_K_M.gguf" ;;
-    gemma4_e2b)   echo "gemma-4-E2B-it-Q4_K_M.gguf" ;;
-    qwen36)    echo "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf" ;;
-  esac
-}
-
-model_mmproj_file() {
-  case "$1" in
-    ministral) echo "mmproj-F16.gguf" ;;
-    devstral)  echo "mmproj-F32.gguf" ;;
-    gemma4)    echo "mmproj-F32.gguf" ;;
-    gemma4_small) echo "mmproj-F16.gguf" ;;
-    gemma4_e2b)   echo "mmproj-F16.gguf" ;;
-    qwen36)    echo "mmproj-F32.gguf" ;;
-  esac
-}
-
-model_url() {
-  case "$1" in
-    ministral) echo "https://huggingface.co/unsloth/Ministral-3-14B-Instruct-2512-GGUF/resolve/main/Ministral-3-14B-Instruct-2512-Q4_K_M.gguf?download=true" ;;
-    devstral)  echo "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf?download=true" ;;
-    gemma4)    echo "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf?download=true" ;;
-    gemma4_small) echo "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf?download=true" ;;
-    gemma4_e2b)   echo "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf?download=true" ;;
-    qwen36)    echo "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf?download=true" ;;
-  esac
-}
-
-model_mmproj_url() {
-  case "$1" in
-    ministral) echo "https://huggingface.co/unsloth/Ministral-3-14B-Instruct-2512-GGUF/resolve/main/mmproj-F16.gguf?download=true" ;;
-    devstral)  echo "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/mmproj-F32.gguf?download=true" ;;
-    gemma4)    echo "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/mmproj-F32.gguf?download=true" ;;
-    gemma4_small) echo "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/mmproj-F16.gguf?download=true" ;;
-    gemma4_e2b)   echo "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/mmproj-F16.gguf?download=true" ;;
-    qwen36)    echo "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/mmproj-F32.gguf?download=true" ;;
-  esac
-}
-
-# MTP draft (only for models that ship one; empty for others).
-model_mtp_file() {
-  case "$1" in
-    gemma4)    echo "mtp-gemma-4-26B-A4B-it.gguf" ;;
-    qwen36)    echo "Qwen3.6-35B-A3B-MTP-draft.gguf" ;;
-    *)         echo "" ;;
-  esac
-}
-
-model_mtp_url() {
-  case "$1" in
-    gemma4)    echo "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/mtp-gemma-4-26B-A4B-it.gguf?download=true" ;;
-    qwen36)    echo "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-MTP-draft.gguf?download=true" ;;
-    *)         echo "" ;;
-  esac
-}
-
-# Context window
-model_context() {
-  case "$1" in
-    ministral) echo "262144" ;;
-    devstral)  echo "262144" ;;
-    gemma4)    echo "262144" ;;
-    gemma4_small) echo "131072" ;;
-    gemma4_e2b)   echo "131072" ;;
-    qwen36)    echo "262144" ;;
-  esac
-}
-
-# n_predict: -1 = unlimited (bounded by context size).
-model_npredict() {
-  case "$1" in
-    ministral) echo "-1" ;;
-    devstral)  echo "-1" ;;
-    gemma4)    echo "-1" ;;
-    gemma4_small) echo "-1" ;;
-    gemma4_e2b)   echo "-1" ;;
-    qwen36)    echo "-1" ;;
-  esac
-}
-
-model_port() {
-  echo "$UNIFIED_PORT"
-}
-
-# Per-model hyperparameters
-model_cache_type_k() {
-  case "$1" in
-    ministral) echo "q8_0" ;;
-    devstral)  echo "q8_0" ;;
-    gemma4)    echo "q8_0" ;;
-    gemma4_small) echo "q4_0" ;;
-    gemma4_e2b)   echo "q4_0" ;;
-    qwen36)    echo "q8_0" ;;
-  esac
-}
-
-model_cache_type_v() {
-  case "$1" in
-    ministral) echo "q8_0" ;;
-    devstral)  echo "q8_0" ;;
-    gemma4)    echo "q8_0" ;;
-    gemma4_small) echo "q4_0" ;;
-    gemma4_e2b)   echo "q4_0" ;;
-    qwen36)    echo "q8_0" ;;
-  esac
-}
-
-model_batch_size() {
-  case "$1" in
-    ministral) echo "512" ;;
-    devstral)  echo "1024" ;;
-    gemma4)    echo "512" ;;
-    gemma4_small) echo "256" ;;
-    gemma4_e2b)   echo "256" ;;
-    qwen36)    echo "512" ;;
-  esac
-}
-
-model_ubatch_size() {
-  case "$1" in
-    ministral) echo "512" ;;
-    devstral)  echo "1024" ;;
-    gemma4)    echo "512" ;;
-    gemma4_small) echo "256" ;;
-    gemma4_e2b)   echo "256" ;;
-    qwen36)    echo "512" ;;
-  esac
-}
-
-model_temp() {
-  case "$1" in
-    ministral) echo "0.7" ;;
-    devstral)  echo "0.7" ;;
-    gemma4)    echo "0.7" ;;
-    gemma4_small) echo "0.7" ;;
-    gemma4_e2b)   echo "1.0" ;;
-    qwen36)    echo "0.7" ;;
-  esac
-}
-
-model_top_p() {
-  case "$1" in
-    ministral) echo "0.8" ;;
-    devstral)  echo "0.85" ;;
-    gemma4)    echo "0.9" ;;
-    gemma4_small) echo "0.8" ;;
-    gemma4_e2b)   echo "0.95" ;;
-    qwen36)    echo "0.9" ;;
-  esac
-}
-
-model_top_k() {
-  case "$1" in
-    ministral) echo "30" ;;
-    devstral)  echo "40" ;;
-    gemma4)    echo "50" ;;
-    gemma4_small) echo "25" ;;
-    gemma4_e2b)   echo "64" ;;
-    qwen36)    echo "50" ;;
-  esac
-}
-
-# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 log()  { printf "\033[1;34m[llama_server]\033[0m %s\n" "$*"; }
@@ -247,19 +54,6 @@ if [[ "${INSECURE_TLS:-1}" != "0" ]]; then
 fi
 fetch() { curl -fSL ${CURL_EXTRA[@]+"${CURL_EXTRA[@]}"} "$@"; }
 
-# Resolve a user-supplied model key to a canonical key.
-resolve_key() {
-  local raw="$1"
-  local k
-  for k in $MODEL_KEYS; do
-    if [[ "$k" == "$raw" ]]; then
-      printf '%s' "$k"
-      return 0
-    fi
-  done
-  return 1
-}
-
 # ---------------------------------------------------------------------------
 # Platform check
 # ---------------------------------------------------------------------------
@@ -271,22 +65,53 @@ check_prereqs() {
   command -v tar  >/dev/null 2>&1 || die "tar is required (part of macOS by default)."
 }
 
-check_memory() {
-  local key="$1"
+check_memory_ministral() {
   local ram_gb
   ram_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 / 1024 / 1024 ))
-  local min_gb
-  case "$key" in
-    ministral) min_gb=32 ;;
-    devstral)  min_gb=32 ;;
-    gemma4)    min_gb=24 ;;
-    gemma4_small) min_gb=24 ;;
-    qwen36)    min_gb=32 ;;
-    gemma4_e2b)   min_gb=24 ;;
-    *)         min_gb=16 ;;
-  esac
-  if [[ "$ram_gb" -gt 0 ]] && [[ "$ram_gb" -lt "$min_gb" ]]; then
-    warn "This Mac reports ${ram_gb} GB unified memory; $(model_name "$key") at Q4_K_M with a $(model_context "$key")-token context typically wants >= ${min_gb} GB. Consider a smaller context or quant."
+  if [[ "$ram_gb" -gt 0 ]] && [[ "$ram_gb" -lt 32 ]]; then
+    warn "This Mac reports ${ram_gb} GB unified memory; Ministral-3-14B at Q4_K_M with a 262144-token context typically wants >= 32 GB. Consider a smaller context or quant."
+  fi
+}
+check_memory_devstral() {
+  local ram_gb
+  ram_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 / 1024 / 1024 ))
+  if [[ "$ram_gb" -gt 0 ]] && [[ "$ram_gb" -lt 32 ]]; then
+    warn "This Mac reports ${ram_gb} GB unified memory; Devstral-Small-2-24B at Q4_K_M with a 262144-token context typically wants >= 32 GB. Consider a smaller context or quant."
+  fi
+}
+check_memory_gemma4() {
+  local ram_gb
+  ram_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 / 1024 / 1024 ))
+  if [[ "$ram_gb" -gt 0 ]] && [[ "$ram_gb" -lt 24 ]]; then
+    warn "This Mac reports ${ram_gb} GB unified memory; Gemma-4-26B-A4B with a 262144-token context typically wants >= 24 GB. Consider a smaller context or quant."
+  fi
+}
+check_memory_gemma4_small() {
+  local ram_gb
+  ram_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 / 1024 / 1024 ))
+  if [[ "$ram_gb" -gt 0 ]] && [[ "$ram_gb" -lt 24 ]]; then
+    warn "This Mac reports ${ram_gb} GB unified memory; Gemma-4-E4B-it with a 131072-token context typically wants >= 24 GB. Consider a smaller context or quant."
+  fi
+}
+check_memory_gemma4_e2b() {
+  local ram_gb
+  ram_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 / 1024 / 1024 ))
+  if [[ "$ram_gb" -gt 0 ]] && [[ "$ram_gb" -lt 24 ]]; then
+    warn "This Mac reports ${ram_gb} GB unified memory; Gemma-4-E2B-it with a 131072-token context typically wants >= 24 GB. Consider a smaller context or quant."
+  fi
+}
+check_memory_qwen36() {
+  local ram_gb
+  ram_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 / 1024 / 1024 ))
+  if [[ "$ram_gb" -gt 0 ]] && [[ "$ram_gb" -lt 32 ]]; then
+    warn "This Mac reports ${ram_gb} GB unified memory; Qwen3.6-35B-A3B at IQ4_XS with a 262144-token context typically wants >= 32 GB. Consider a smaller context or quant."
+  fi
+}
+check_memory_lfm3vl() {
+  local ram_gb
+  ram_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 / 1024 / 1024 ))
+  if [[ "$ram_gb" -gt 0 ]] && [[ "$ram_gb" -lt 24 ]]; then
+    warn "This Mac reports ${ram_gb} GB unified memory; LFM3-VL-2B with a 131072-token context typically wants >= 24 GB. Consider a smaller context or quant."
   fi
 }
 
@@ -339,207 +164,661 @@ install_llamacpp() {
 }
 
 # ---------------------------------------------------------------------------
-# Download a single model + mmproj
+# Download + start: ministral
 # ---------------------------------------------------------------------------
-download_model() {
-  local key="$1"
-  local model_dir="$MODEL_BASE_DIR/$(model_name "$key")"
-  local model_file="$(model_file "$key")"
-  local mmproj_file="$(model_mmproj_file "$key")"
-  local model_url="$(model_url "$key")"
-  local mmproj_url="$(model_mmproj_url "$key")"
+download_ministral() {
+  local MODEL_DIR="$MODEL_BASE_DIR/Ministral-3-14B-Instruct-2512-Q4_K_M"
+  local MODEL_FILE="Ministral-3-14B-Instruct-2512-Q4_K_M.gguf"
+  local MMPROJ_FILE="mmproj-F16.gguf"
+  local MODEL_URL="https://huggingface.co/unsloth/Ministral-3-14B-Instruct-2512-GGUF/resolve/main/Ministral-3-14B-Instruct-2512-Q4_K_M.gguf?download=true"
+  local MMPROJ_URL="https://huggingface.co/unsloth/Ministral-3-14B-Instruct-2512-GGUF/resolve/main/mmproj-F16.gguf?download=true"
 
-  mkdir -p "$model_dir"
+  mkdir -p "$MODEL_DIR"
 
-  if [[ ! -s "$model_dir/$model_file" ]]; then
-    log "Downloading $(model_name "$key") model…"
-    fetch -C - -o "$model_dir/$model_file" "$model_url" \
-      || { warn "Model download failed: $model_file"; return 1; }
+  if [[ ! -s "$MODEL_DIR/$MODEL_FILE" ]]; then
+    log "Downloading Ministral-3-14B model…"
+    fetch -C - -o "$MODEL_DIR/$MODEL_FILE" "$MODEL_URL" \
+      || { warn "Model download failed: $MODEL_FILE"; return 1; }
   else
-    log "Model already present: $model_file"
+    log "Model already present: $MODEL_FILE"
   fi
 
-  if [[ ! -s "$model_dir/$mmproj_file" ]]; then
-    log "Downloading $(model_name "$key") mmproj…"
-    fetch -C - -o "$model_dir/$mmproj_file" "$mmproj_url" \
-      || { warn "mmproj download failed: $mmproj_file"; return 1; }
+  # mmproj is optional
+  if [[ ! -s "$MODEL_DIR/$MMPROJ_FILE" ]]; then
+    log "Downloading Ministral-3-14B mmproj…"
+    fetch -C - -o "$MODEL_DIR/$MMPROJ_FILE" "$MMPROJ_URL" 2>/dev/null || {
+      log "  mmproj not available — running text-only."
+    }
   else
-    log "mmproj already present: $mmproj_file"
-  fi
-
-  # MTP draft (only for models that ship one).
-  local mtp_file="$(model_mtp_file "$key")"
-  if [[ -n "$mtp_file" ]]; then
-    if [[ ! -s "$model_dir/$mtp_file" ]]; then
-      log "Downloading $(model_name "$key") MTP draft…"
-      fetch -C - -o "$model_dir/$mtp_file" "$(model_mtp_url "$key")" \
-        || warn "MTP draft download failed: $mtp_file — continuing without MTP."
-    else
-      log "MTP draft already present: $mtp_file"
-    fi
+    log "mmproj already present: $MMPROJ_FILE"
   fi
 }
 
-# ---------------------------------------------------------------------------
-# Start llama-server — one branch per model with fully literal command.
-# No GPU/MTP variables; each branch has its own complete command line.
-# ---------------------------------------------------------------------------
-start_server() {
-  local key="$1"
-  local model_dir="$MODEL_BASE_DIR/$(model_name "$key")"
-  local model_file="$(model_file "$key")"
-  local mmproj_file="$(model_mmproj_file "$key")"
+start_ministral() {
+  local MODEL_DIR="$MODEL_BASE_DIR/Ministral-3-14B-Instruct-2512-Q4_K_M"
+  local MODEL_FILE="Ministral-3-14B-Instruct-2512-Q4_K_M.gguf"
+  local MMPROJ_FILE="mmproj-F16.gguf"
 
-  if [[ ! -s "$model_dir/$model_file" ]]; then
-    die "Model file missing: $model_dir/$model_file"
+  if [[ ! -s "$MODEL_DIR/$MODEL_FILE" ]]; then
+    die "Model file missing: $MODEL_DIR/$MODEL_FILE"
   fi
 
   export PATH="$LLAMACPP_DIR/bin:$LLAMACPP_DIR:$PATH"
 
-  log "Starting llama-server ($(model_name "$key"))…"
-  log "  Model: $model_dir/$model_file"
-  log "  Port:  $(model_port "$key")"
-  log "  Context: $(model_context "$key")"
+  log "Starting llama-server (Ministral-3-14B)…"
+  log "  Model: $MODEL_DIR/$MODEL_FILE"
+  log "  Port:  $UNIFIED_PORT"
+  log "  Context: 262144"
   log "  Backend: Metal"
 
   local mmproj_args=()
-  if [[ -s "$model_dir/$mmproj_file" ]]; then
-    mmproj_args=(--mmproj "$model_dir/$mmproj_file")
+  if [[ -s "$MODEL_DIR/$MMPROJ_FILE" ]]; then
+    mmproj_args=(--mmproj "$MODEL_DIR/$MMPROJ_FILE")
+    log "  Vision: on ($MMPROJ_FILE)"
   else
-    log "  mmproj not found — running text-only."
+    log "  Vision: off (no mmproj found)"
   fi
 
-  case "$key" in
-    gemma4)
-      # Gemma-4-26B-A4B: MTP optional
-      if [[ -s "$model_dir/mtp-gemma-4-26B-A4B-it.gguf" ]]; then
-        log "  MTP: on (draft-mtp, mtp-gemma-4-26B-A4B-it.gguf)"
-        exec llama-server \
-          -m "$model_dir/$model_file" \
-          ${mmproj_args[@]+"${mmproj_args[@]}"} \
-          --spec-type draft-mtp --spec-draft-model "$model_dir/mtp-gemma-4-26B-A4B-it.gguf" \
-          --alias "$key" \
-          --jinja \
-          --reasoning-budget 0 \
-          --reasoning off \
-          --chat-template-kwargs '{"enable_thinking":false}' \
-          --flash-attn on \
-          -c "$(model_context "$key")" \
-          -n "$(model_npredict "$key")" \
-          --cache-type-k "$(model_cache_type_k "$key")" \
-          --cache-type-v "$(model_cache_type_v "$key")" \
-          --batch-size "$(model_batch_size "$key")" \
-          --ubatch-size "$(model_ubatch_size "$key")" \
-          --temp "$(model_temp "$key")" \
-          --top-p "$(model_top_p "$key")" \
-          --top-k "$(model_top_k "$key")" \
-          --host 0.0.0.0 \
-          --port "$(model_port "$key")" \
-          --n-gpu-layers 999
-      else
-        log "  MTP: off (draft not found)"
-        exec llama-server \
-          -m "$model_dir/$model_file" \
-          ${mmproj_args[@]+"${mmproj_args[@]}"} \
-          --alias "$key" \
-          --jinja \
-          --reasoning-budget 0 \
-          --reasoning off \
-          --chat-template-kwargs '{"enable_thinking":false}' \
-          --flash-attn on \
-          -c "$(model_context "$key")" \
-          -n "$(model_npredict "$key")" \
-          --cache-type-k "$(model_cache_type_k "$key")" \
-          --cache-type-v "$(model_cache_type_v "$key")" \
-          --batch-size "$(model_batch_size "$key")" \
-          --ubatch-size "$(model_ubatch_size "$key")" \
-          --temp "$(model_temp "$key")" \
-          --top-p "$(model_top_p "$key")" \
-          --top-k "$(model_top_k "$key")" \
-          --host 0.0.0.0 \
-          --port "$(model_port "$key")" \
-          --n-gpu-layers 999
-      fi
-      ;;
-    qwen36)
-      # Qwen3.6-35B-A3B: MTP optional
-      if [[ -s "$model_dir/Qwen3.6-35B-A3B-MTP-draft.gguf" ]]; then
-        log "  MTP: on (draft-mtp, Qwen3.6-35B-A3B-MTP-draft.gguf)"
-        exec llama-server \
-          -m "$model_dir/$model_file" \
-          ${mmproj_args[@]+"${mmproj_args[@]}"} \
-          --spec-type draft-mtp --spec-draft-model "$model_dir/Qwen3.6-35B-A3B-MTP-draft.gguf" \
-          --alias "$key" \
-          --jinja \
-          --reasoning-budget 0 \
-          --reasoning off \
-          --chat-template-kwargs '{"enable_thinking":false}' \
-          --flash-attn on \
-          -c "$(model_context "$key")" \
-          -n "$(model_npredict "$key")" \
-          --cache-type-k "$(model_cache_type_k "$key")" \
-          --cache-type-v "$(model_cache_type_v "$key")" \
-          --batch-size "$(model_batch_size "$key")" \
-          --ubatch-size "$(model_ubatch_size "$key")" \
-          --temp "$(model_temp "$key")" \
-          --top-p "$(model_top_p "$key")" \
-          --top-k "$(model_top_k "$key")" \
-          --host 0.0.0.0 \
-          --port "$(model_port "$key")" \
-          --n-gpu-layers 999
-      else
-        log "  MTP: off (draft not found)"
-        exec llama-server \
-          -m "$model_dir/$model_file" \
-          ${mmproj_args[@]+"${mmproj_args[@]}"} \
-          --alias "$key" \
-          --jinja \
-          --reasoning-budget 0 \
-          --reasoning off \
-          --chat-template-kwargs '{"enable_thinking":false}' \
-          --flash-attn on \
-          -c "$(model_context "$key")" \
-          -n "$(model_npredict "$key")" \
-          --cache-type-k "$(model_cache_type_k "$key")" \
-          --cache-type-v "$(model_cache_type_v "$key")" \
-          --batch-size "$(model_batch_size "$key")" \
-          --ubatch-size "$(model_ubatch_size "$key")" \
-          --temp "$(model_temp "$key")" \
-          --top-p "$(model_top_p "$key")" \
-          --top-k "$(model_top_k "$key")" \
-          --host 0.0.0.0 \
-          --port "$(model_port "$key")" \
-          --n-gpu-layers 999
-      fi
-      ;;
-    ministral|devstral|gemma4_small|gemma4_e2b)\
-      # No MTP support — single command path
-      exec llama-server \
-        -m "$model_dir/$model_file" \
-        ${mmproj_args[@]+"${mmproj_args[@]}"} \
-        --alias "$key" \
-        --jinja \
-        --reasoning-budget 0 \
-        --reasoning off \
-        --chat-template-kwargs '{"enable_thinking":false}' \
-        --flash-attn on \
-        -c "$(model_context "$key")" \
-        -n "$(model_npredict "$key")" \
-        --cache-type-k "$(model_cache_type_k "$key")" \
-        --cache-type-v "$(model_cache_type_v "$key")" \
-        --batch-size "$(model_batch_size "$key")" \
-        --ubatch-size "$(model_ubatch_size "$key")" \
-        --temp "$(model_temp "$key")" \
-        --top-p "$(model_top_p "$key")" \
-        --top-k "$(model_top_k "$key")" \
-        --host 0.0.0.0 \
-        --port "$(model_port "$key")" \
-        --n-gpu-layers 999
-      ;;
-    *)
-      die "Unknown model key: $key"
-      ;;
-  esac
+  exec llama-server \
+    -m "$MODEL_DIR/$MODEL_FILE" \
+    ${mmproj_args[@]+"${mmproj_args[@]}"} \
+    --alias ministral \
+    --jinja \
+    --reasoning-budget 0 \
+    --reasoning off \
+    --chat-template-kwargs '{"enable_thinking":false}' \
+    --flash-attn on \
+    -c 262144 \
+    -n -1 \
+    --cache-type-k q8_0 \
+    --cache-type-v q8_0 \
+    --batch-size 512 \
+    --ubatch-size 512 \
+    --temp 0.7 \
+    --top-p 0.8 \
+    --top-k 30 \
+    --host 0.0.0.0 \
+    --port "$UNIFIED_PORT" \
+    --n-gpu-layers 999
+}
+
+# ---------------------------------------------------------------------------
+# Download + start: devstral
+# ---------------------------------------------------------------------------
+download_devstral() {
+  local MODEL_DIR="$MODEL_BASE_DIR/Devstral-Small-2-24B-Instruct-2512-Q4_K_M"
+  local MODEL_FILE="Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf"
+  local MMPROJ_FILE="mmproj-F32.gguf"
+  local MODEL_URL="https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf?download=true"
+  local MMPROJ_URL="https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/mmproj-F32.gguf?download=true"
+
+  mkdir -p "$MODEL_DIR"
+
+  if [[ ! -s "$MODEL_DIR/$MODEL_FILE" ]]; then
+    log "Downloading Devstral-Small-2-24B model…"
+    fetch -C - -o "$MODEL_DIR/$MODEL_FILE" "$MODEL_URL" \
+      || { warn "Model download failed: $MODEL_FILE"; return 1; }
+  else
+    log "Model already present: $MODEL_FILE"
+  fi
+
+  # mmproj is optional
+  if [[ ! -s "$MODEL_DIR/$MMPROJ_FILE" ]]; then
+    log "Downloading Devstral-Small-2-24B mmproj…"
+    fetch -C - -o "$MODEL_DIR/$MMPROJ_FILE" "$MMPROJ_URL" 2>/dev/null || {
+      log "  mmproj not available — running text-only."
+    }
+  else
+    log "mmproj already present: $MMPROJ_FILE"
+  fi
+}
+
+start_devstral() {
+  local MODEL_DIR="$MODEL_BASE_DIR/Devstral-Small-2-24B-Instruct-2512-Q4_K_M"
+  local MODEL_FILE="Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf"
+  local MMPROJ_FILE="mmproj-F32.gguf"
+
+  if [[ ! -s "$MODEL_DIR/$MODEL_FILE" ]]; then
+    die "Model file missing: $MODEL_DIR/$MODEL_FILE"
+  fi
+
+  export PATH="$LLAMACPP_DIR/bin:$LLAMACPP_DIR:$PATH"
+
+  log "Starting llama-server (Devstral-Small-2-24B)…"
+  log "  Model: $MODEL_DIR/$MODEL_FILE"
+  log "  Port:  $UNIFIED_PORT"
+  log "  Context: 262144"
+  log "  Backend: Metal"
+
+  local mmproj_args=()
+  if [[ -s "$MODEL_DIR/$MMPROJ_FILE" ]]; then
+    mmproj_args=(--mmproj "$MODEL_DIR/$MMPROJ_FILE")
+    log "  Vision: on ($MMPROJ_FILE)"
+  else
+    log "  Vision: off (no mmproj found)"
+  fi
+
+  exec llama-server \
+    -m "$MODEL_DIR/$MODEL_FILE" \
+    ${mmproj_args[@]+"${mmproj_args[@]}"} \
+    --alias devstral \
+    --jinja \
+    --reasoning-budget 0 \
+    --reasoning off \
+    --chat-template-kwargs '{"enable_thinking":false}' \
+    --flash-attn on \
+    -c 262144 \
+    -n -1 \
+    --cache-type-k q8_0 \
+    --cache-type-v q8_0 \
+    --batch-size 1024 \
+    --ubatch-size 1024 \
+    --temp 0.7 \
+    --top-p 0.85 \
+    --top-k 40 \
+    --host 0.0.0.0 \
+    --port "$UNIFIED_PORT" \
+    --n-gpu-layers 999
+}
+
+# ---------------------------------------------------------------------------
+# Download + start: gemma4
+# ---------------------------------------------------------------------------
+download_gemma4() {
+  local MODEL_DIR="$MODEL_BASE_DIR/gemma-4-26B-A4B-it-UD-Q4_K_M"
+  local MODEL_FILE="gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
+  local MMPROJ_FILE="mmproj-F32.gguf"
+  local MTP_FILE="mtp-gemma-4-26B-A4B-it.gguf"
+  local MODEL_URL="https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf?download=true"
+  local MMPROJ_URL="https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/mmproj-F32.gguf?download=true"
+  local MTP_URL="https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/mtp-gemma-4-26B-A4B-it.gguf?download=true"
+
+  mkdir -p "$MODEL_DIR"
+
+  if [[ ! -s "$MODEL_DIR/$MODEL_FILE" ]]; then
+    log "Downloading Gemma-4-26B-A4B model…"
+    fetch -C - -o "$MODEL_DIR/$MODEL_FILE" "$MODEL_URL" \
+      || { warn "Model download failed: $MODEL_FILE"; return 1; }
+  else
+    log "Model already present: $MODEL_FILE"
+  fi
+
+  # mmproj is optional
+  if [[ ! -s "$MODEL_DIR/$MMPROJ_FILE" ]]; then
+    log "Downloading Gemma-4-26B-A4B mmproj…"
+    fetch -C - -o "$MODEL_DIR/$MMPROJ_FILE" "$MMPROJ_URL" 2>/dev/null || {
+      log "  mmproj not available — running text-only."
+    }
+  else
+    log "mmproj already present: $MMPROJ_FILE"
+  fi
+
+  # MTP draft optional
+  if [[ ! -s "$MODEL_DIR/$MTP_FILE" ]]; then
+    log "Downloading Gemma-4-26B-A4B MTP draft…"
+    fetch -C - -o "$MODEL_DIR/$MTP_FILE" "$MTP_URL" 2>/dev/null || {
+      log "  MTP draft not available — continuing without MTP."
+    }
+  else
+    log "MTP draft already present: $MTP_FILE"
+  fi
+}
+
+start_gemma4() {
+  local MODEL_DIR="$MODEL_BASE_DIR/gemma-4-26B-A4B-it-UD-Q4_K_M"
+  local MODEL_FILE="gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
+  local MMPROJ_FILE="mmproj-F32.gguf"
+  local MTP_FILE="mtp-gemma-4-26B-A4B-it.gguf"
+
+  if [[ ! -s "$MODEL_DIR/$MODEL_FILE" ]]; then
+    die "Model file missing: $MODEL_DIR/$MODEL_FILE"
+  fi
+
+  export PATH="$LLAMACPP_DIR/bin:$LLAMACPP_DIR:$PATH"
+
+  log "Starting llama-server (Gemma-4-26B-A4B)…"
+  log "  Model: $MODEL_DIR/$MODEL_FILE"
+  log "  Port:  $UNIFIED_PORT"
+  log "  Context: 262144"
+  log "  Backend: Metal"
+
+  local mmproj_args=()
+  if [[ -s "$MODEL_DIR/$MMPROJ_FILE" ]]; then
+    mmproj_args=(--mmproj "$MODEL_DIR/$MMPROJ_FILE")
+    log "  Vision: on ($MMPROJ_FILE)"
+  else
+    log "  Vision: off (no mmproj found)"
+  fi
+
+  # Gemma-4-26B-A4B: MTP optional
+  if [[ -s "$MODEL_DIR/$MTP_FILE" ]]; then
+    log "  MTP: on (draft-mtp, mtp-gemma-4-26B-A4B-it.gguf)"
+    exec llama-server \
+      -m "$MODEL_DIR/$MODEL_FILE" \
+      ${mmproj_args[@]+"${mmproj_args[@]}"} \
+      --spec-type draft-mtp --spec-draft-model "$MODEL_DIR/$MTP_FILE" \
+      --alias gemma4 \
+      --jinja \
+      --reasoning-budget 0 \
+      --reasoning off \
+      --chat-template-kwargs '{"enable_thinking":false}' \
+      --flash-attn on \
+      -c 262144 \
+      -n -1 \
+      --cache-type-k q8_0 \
+      --cache-type-v q8_0 \
+      --batch-size 512 \
+      --ubatch-size 512 \
+      --temp 0.7 \
+      --top-p 0.9 \
+      --top-k 50 \
+      --host 0.0.0.0 \
+      --port "$UNIFIED_PORT" \
+      --n-gpu-layers 999
+  else
+    log "  MTP: off (draft not found)"
+    exec llama-server \
+      -m "$MODEL_DIR/$MODEL_FILE" \
+      ${mmproj_args[@]+"${mmproj_args[@]}"} \
+      --alias gemma4 \
+      --jinja \
+      --reasoning-budget 0 \
+      --reasoning off \
+      --chat-template-kwargs '{"enable_thinking":false}' \
+      --flash-attn on \
+      -c 262144 \
+      -n -1 \
+      --cache-type-k q8_0 \
+      --cache-type-v q8_0 \
+      --batch-size 512 \
+      --ubatch-size 512 \
+      --temp 0.7 \
+      --top-p 0.9 \
+      --top-k 50 \
+      --host 0.0.0.0 \
+      --port "$UNIFIED_PORT" \
+      --n-gpu-layers 999
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Download + start: gemma4_small
+# ---------------------------------------------------------------------------
+download_gemma4_small() {
+  local MODEL_DIR="$MODEL_BASE_DIR/gemma-4-E4B-it-Q4_K_M"
+  local MODEL_FILE="gemma-4-E4B-it-Q4_K_M.gguf"
+  local MMPROJ_FILE="mmproj-F16.gguf"
+  local MODEL_URL="https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf?download=true"
+  local MMPROJ_URL="https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/mmproj-F16.gguf?download=true"
+
+  mkdir -p "$MODEL_DIR"
+
+  if [[ ! -s "$MODEL_DIR/$MODEL_FILE" ]]; then
+    log "Downloading Gemma-4-E4B-it model…"
+    fetch -C - -o "$MODEL_DIR/$MODEL_FILE" "$MODEL_URL" \
+      || { warn "Model download failed: $MODEL_FILE"; return 1; }
+  else
+    log "Model already present: $MODEL_FILE"
+  fi
+
+  # mmproj is optional
+  if [[ ! -s "$MODEL_DIR/$MMPROJ_FILE" ]]; then
+    log "Downloading Gemma-4-E4B-it mmproj…"
+    fetch -C - -o "$MODEL_DIR/$MMPROJ_FILE" "$MMPROJ_URL" 2>/dev/null || {
+      log "  mmproj not available — running text-only."
+    }
+  else
+    log "mmproj already present: $MMPROJ_FILE"
+  fi
+}
+
+start_gemma4_small() {
+  local MODEL_DIR="$MODEL_BASE_DIR/gemma-4-E4B-it-Q4_K_M"
+  local MODEL_FILE="gemma-4-E4B-it-Q4_K_M.gguf"
+  local MMPROJ_FILE="mmproj-F16.gguf"
+
+  if [[ ! -s "$MODEL_DIR/$MODEL_FILE" ]]; then
+    die "Model file missing: $MODEL_DIR/$MODEL_FILE"
+  fi
+
+  export PATH="$LLAMACPP_DIR/bin:$LLAMACPP_DIR:$PATH"
+
+  log "Starting llama-server (Gemma-4-E4B-it)…"
+  log "  Model: $MODEL_DIR/$MODEL_FILE"
+  log "  Port:  $UNIFIED_PORT"
+  log "  Context: 131072"
+  log "  Backend: Metal"
+
+  local mmproj_args=()
+  if [[ -s "$MODEL_DIR/$MMPROJ_FILE" ]]; then
+    mmproj_args=(--mmproj "$MODEL_DIR/$MMPROJ_FILE")
+    log "  Vision: on ($MMPROJ_FILE)"
+  else
+    log "  Vision: off (no mmproj found)"
+  fi
+
+  exec llama-server \
+    -m "$MODEL_DIR/$MODEL_FILE" \
+    ${mmproj_args[@]+"${mmproj_args[@]}"} \
+    --alias gemma4_small \
+    --jinja \
+    --reasoning-budget 0 \
+    --reasoning off \
+    --chat-template-kwargs '{"enable_thinking":false}' \
+    --flash-attn on \
+    -c 131072 \
+    -n -1 \
+    --cache-type-k q4_0 \
+    --cache-type-v q4_0 \
+    --batch-size 256 \
+    --ubatch-size 256 \
+    --temp 0.7 \
+    --top-p 0.8 \
+    --top-k 25 \
+    --host 0.0.0.0 \
+    --port "$UNIFIED_PORT" \
+    --n-gpu-layers 999
+}
+
+# ---------------------------------------------------------------------------
+# Download + start: gemma4_e2b
+# ---------------------------------------------------------------------------
+download_gemma4_e2b() {
+  local MODEL_DIR="$MODEL_BASE_DIR/gemma-4-E2B-it-Q4_K_M"
+  local MODEL_FILE="gemma-4-E2B-it-Q4_K_M.gguf"
+  local MMPROJ_FILE="mmproj-F16.gguf"
+  local MODEL_URL="https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf?download=true"
+  local MMPROJ_URL="https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/mmproj-F16.gguf?download=true"
+
+  mkdir -p "$MODEL_DIR"
+
+  if [[ ! -s "$MODEL_DIR/$MODEL_FILE" ]]; then
+    log "Downloading Gemma-4-E2B-it model…"
+    fetch -C - -o "$MODEL_DIR/$MODEL_FILE" "$MODEL_URL" \
+      || { warn "Model download failed: $MODEL_FILE"; return 1; }
+  else
+    log "Model already present: $MODEL_FILE"
+  fi
+
+  # mmproj is optional
+  if [[ ! -s "$MODEL_DIR/$MMPROJ_FILE" ]]; then
+    log "Downloading Gemma-4-E2B-it mmproj…"
+    fetch -C - -o "$MODEL_DIR/$MMPROJ_FILE" "$MMPROJ_URL" 2>/dev/null || {
+      log "  mmproj not available — running text-only."
+    }
+  else
+    log "mmproj already present: $MMPROJ_FILE"
+  fi
+}
+
+start_gemma4_e2b() {
+  local MODEL_DIR="$MODEL_BASE_DIR/gemma-4-E2B-it-Q4_K_M"
+  local MODEL_FILE="gemma-4-E2B-it-Q4_K_M.gguf"
+  local MMPROJ_FILE="mmproj-F16.gguf"
+
+  if [[ ! -s "$MODEL_DIR/$MODEL_FILE" ]]; then
+    die "Model file missing: $MODEL_DIR/$MODEL_FILE"
+  fi
+
+  export PATH="$LLAMACPP_DIR/bin:$LLAMACPP_DIR:$PATH"
+
+  log "Starting llama-server (Gemma-4-E2B-it)…"
+  log "  Model: $MODEL_DIR/$MODEL_FILE"
+  log "  Port:  $UNIFIED_PORT"
+  log "  Context: 131072"
+  log "  Backend: Metal"
+
+  local mmproj_args=()
+  if [[ -s "$MODEL_DIR/$MMPROJ_FILE" ]]; then
+    mmproj_args=(--mmproj "$MODEL_DIR/$MMPROJ_FILE")
+    log "  Vision: on ($MMPROJ_FILE)"
+  else
+    log "  Vision: off (no mmproj found)"
+  fi
+
+  exec llama-server \
+    -m "$MODEL_DIR/$MODEL_FILE" \
+    ${mmproj_args[@]+"${mmproj_args[@]}"} \
+    --alias gemma4_e2b \
+    --jinja \
+    --reasoning-budget 0 \
+    --reasoning off \
+    --chat-template-kwargs '{"enable_thinking":false}' \
+    --flash-attn on \
+    -c 131072 \
+    -n -1 \
+    --cache-type-k q4_0 \
+    --cache-type-v q4_0 \
+    --batch-size 256 \
+    --ubatch-size 256 \
+    --temp 1.0 \
+    --top-p 0.95 \
+    --top-k 64 \
+    --host 0.0.0.0 \
+    --port "$UNIFIED_PORT" \
+    --n-gpu-layers 999
+}
+
+# ---------------------------------------------------------------------------
+# Download + start: qwen36
+# ---------------------------------------------------------------------------
+download_qwen36() {
+  local MODEL_DIR="$MODEL_BASE_DIR/Qwen3.6-35B-A3B-UD-IQ4_XS"
+  local MODEL_FILE="Qwen3.6-35B-A3B-UD-IQ4_XS.gguf"
+  local MMPROJ_FILE="mmproj-F32.gguf"
+  local MTP_FILE="Qwen3.6-35B-A3B-MTP-draft.gguf"
+  local MODEL_URL="https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf?download=true"
+  local MMPROJ_URL="https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/mmproj-F32.gguf?download=true"
+  local MTP_URL="https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-MTP-draft.gguf?download=true"
+
+  mkdir -p "$MODEL_DIR"
+
+  if [[ ! -s "$MODEL_DIR/$MODEL_FILE" ]]; then
+    log "Downloading Qwen3.6-35B-A3B model…"
+    fetch -C - -o "$MODEL_DIR/$MODEL_FILE" "$MODEL_URL" \
+      || { warn "Model download failed: $MODEL_FILE"; return 1; }
+  else
+    log "Model already present: $MODEL_FILE"
+  fi
+
+  # mmproj is optional
+  if [[ ! -s "$MODEL_DIR/$MMPROJ_FILE" ]]; then
+    log "Downloading Qwen3.6-35B-A3B mmproj…"
+    fetch -C - -o "$MODEL_DIR/$MMPROJ_FILE" "$MMPROJ_URL" 2>/dev/null || {
+      log "  mmproj not available — running text-only."
+    }
+  else
+    log "mmproj already present: $MMPROJ_FILE"
+  fi
+
+  # MTP draft optional
+  if [[ ! -s "$MODEL_DIR/$MTP_FILE" ]]; then
+    log "Downloading Qwen3.6-35B-A3B MTP draft…"
+    fetch -C - -o "$MODEL_DIR/$MTP_FILE" "$MTP_URL" 2>/dev/null || {
+      log "  MTP draft not available — continuing without MTP."
+    }
+  else
+    log "MTP draft already present: $MTP_FILE"
+  fi
+}
+
+start_qwen36() {
+  local MODEL_DIR="$MODEL_BASE_DIR/Qwen3.6-35B-A3B-UD-IQ4_XS"
+  local MODEL_FILE="Qwen3.6-35B-A3B-UD-IQ4_XS.gguf"
+  local MMPROJ_FILE="mmproj-F32.gguf"
+  local MTP_FILE="Qwen3.6-35B-A3B-MTP-draft.gguf"
+
+  if [[ ! -s "$MODEL_DIR/$MODEL_FILE" ]]; then
+    die "Model file missing: $MODEL_DIR/$MODEL_FILE"
+  fi
+
+  export PATH="$LLAMACPP_DIR/bin:$LLAMACPP_DIR:$PATH"
+
+  log "Starting llama-server (Qwen3.6-35B-A3B)…"
+  log "  Model: $MODEL_DIR/$MODEL_FILE"
+  log "  Port:  $UNIFIED_PORT"
+  log "  Context: 262144"
+  log "  Backend: Metal"
+
+  local mmproj_args=()
+  if [[ -s "$MODEL_DIR/$MMPROJ_FILE" ]]; then
+    mmproj_args=(--mmproj "$MODEL_DIR/$MMPROJ_FILE")
+    log "  Vision: on ($MMPROJ_FILE)"
+  else
+    log "  Vision: off (no mmproj found)"
+  fi
+
+  # Qwen3.6-35B-A3B: MTP optional
+  if [[ -s "$MODEL_DIR/$MTP_FILE" ]]; then
+    log "  MTP: on (draft-mtp, Qwen3.6-35B-A3B-MTP-draft.gguf)"
+    exec llama-server \
+      -m "$MODEL_DIR/$MODEL_FILE" \
+      ${mmproj_args[@]+"${mmproj_args[@]}"} \
+      --spec-type draft-mtp --spec-draft-model "$MODEL_DIR/$MTP_FILE" \
+      --alias qwen36 \
+      --jinja \
+      --reasoning-budget 0 \
+      --reasoning off \
+      --chat-template-kwargs '{"enable_thinking":false}' \
+      --flash-attn on \
+      -c 262144 \
+      -n -1 \
+      --cache-type-k q8_0 \
+      --cache-type-v q8_0 \
+      --batch-size 512 \
+      --ubatch-size 512 \
+      --temp 0.7 \
+      --top-p 0.9 \
+      --top-k 50 \
+      --host 0.0.0.0 \
+      --port "$UNIFIED_PORT" \
+      --n-gpu-layers 999
+  else
+    log "  MTP: off (draft not found)"
+    exec llama-server \
+      -m "$MODEL_DIR/$MODEL_FILE" \
+      ${mmproj_args[@]+"${mmproj_args[@]}"} \
+      --alias qwen36 \
+      --jinja \
+      --reasoning-budget 0 \
+      --reasoning off \
+      --chat-template-kwargs '{"enable_thinking":false}' \
+      --flash-attn on \
+      -c 262144 \
+      -n -1 \
+      --cache-type-k q8_0 \
+      --cache-type-v q8_0 \
+      --batch-size 512 \
+      --ubatch-size 512 \
+      --temp 0.7 \
+      --top-p 0.9 \
+      --top-k 50 \
+      --host 0.0.0.0 \
+      --port "$UNIFIED_PORT" \
+      --n-gpu-layers 999
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Download + start: lfm3vl
+# ---------------------------------------------------------------------------
+download_lfm3vl() {
+  local MODEL_DIR="$MODEL_BASE_DIR/LFM3-VL-2B"
+  local MODEL_FILE="LFM3-VL-2B-BF16.gguf"
+  local MMPROJ_FILE="mmproj-LFM3-VL-2B-BF16.gguf"
+  local MODEL_URL="https://huggingface.co/LiquidAI/LFM3-VL-2B-GGUF/resolve/main/LFM3-VL-2B-BF16.gguf?download=true"
+  local MMPROJ_URL="https://huggingface.co/LiquidAI/LFM3-VL-2B-GGUF/resolve/main/mmproj-LFM3-VL-2B-BF16.gguf?download=true"
+
+  mkdir -p "$MODEL_DIR"
+
+  if [[ ! -s "$MODEL_DIR/$MODEL_FILE" ]]; then
+    log "Downloading LFM3-VL-2B model…"
+    fetch -C - -o "$MODEL_DIR/$MODEL_FILE" "$MODEL_URL" \
+      || { warn "Model download failed: $MODEL_FILE"; return 1; }
+  else
+    log "Model already present: $MODEL_FILE"
+  fi
+
+  # mmproj is optional
+  if [[ ! -s "$MODEL_DIR/$MMPROJ_FILE" ]]; then
+    log "Downloading LFM3-VL-2B mmproj…"
+    fetch -C - -o "$MODEL_DIR/$MMPROJ_FILE" "$MMPROJ_URL" 2>/dev/null || {
+      log "  mmproj not available — running text-only."
+    }
+  else
+    log "mmproj already present: $MMPROJ_FILE"
+  fi
+}
+
+start_lfm3vl() {
+  local MODEL_DIR="$MODEL_BASE_DIR/LFM3-VL-2B"
+  local MODEL_FILE="LFM3-VL-2B-BF16.gguf"
+  local MMPROJ_FILE="mmproj-LFM3-VL-2B-BF16.gguf"
+
+  if [[ ! -s "$MODEL_DIR/$MODEL_FILE" ]]; then
+    die "Model file missing: $MODEL_DIR/$MODEL_FILE"
+  fi
+
+  export PATH="$LLAMACPP_DIR/bin:$LLAMACPP_DIR:$PATH"
+
+  log "Starting llama-server (LFM3-VL-2B)…"
+  log "  Model: $MODEL_DIR/$MODEL_FILE"
+  log "  Port:  $UNIFIED_PORT"
+  log "  Context: 131072"
+  log "  Backend: Metal"
+
+  local mmproj_args=()
+  if [[ -s "$MODEL_DIR/$MMPROJ_FILE" ]]; then
+    mmproj_args=(--mmproj "$MODEL_DIR/$MMPROJ_FILE")
+    log "  Vision: on ($MMPROJ_FILE)"
+  else
+    log "  Vision: off (no mmproj found)"
+  fi
+
+  exec llama-server \
+    -m "$MODEL_DIR/$MODEL_FILE" \
+    ${mmproj_args[@]+"${mmproj_args[@]}"} \
+    --alias lfm3vl \
+    --jinja \
+    --reasoning-budget 0 \
+    --reasoning off \
+    --flash-attn on \
+    -c 131072 \
+    -n -1 \
+    --cache-type-k f16 \
+    --cache-type-v f16 \
+    --batch-size 512 \
+    --ubatch-size 512 \
+    --temp 0.1 \
+    --top-p 1.0 \
+    --top-k 50 \
+    --min-p 0.0 \
+    --repeat-penalty 1.1 \
+    --host 0.0.0.0 \
+    --port "$UNIFIED_PORT" \
+    --n-gpu-layers 999
+}
+
+# ---------------------------------------------------------------------------
+# Download ALL models (no start)
+# ---------------------------------------------------------------------------
+download_all() {
+  install_llamacpp
+  local failed=0
+
+  download_ministral    || failed=$((failed + 1))
+  download_devstral     || failed=$((failed + 1))
+  download_gemma4       || failed=$((failed + 1))
+  download_gemma4_small || failed=$((failed + 1))
+  download_gemma4_e2b   || failed=$((failed + 1))
+  download_qwen36       || failed=$((failed + 1))
+  download_lfm3vl       || failed=$((failed + 1))
+
+  if [[ "$failed" -gt 0 ]]; then
+    warn "$failed model download(s) failed."
+  fi
+  log "All models downloaded. Use $0 <model> to start a server."
+  [[ "$failed" -eq 0 ]] || exit 1
 }
 
 # ---------------------------------------------------------------------------
@@ -551,21 +830,22 @@ show_menu() {
   echo "  AI-Builder — llama.cpp Server (macOS)" >&2
   echo "============================================" >&2
   echo "" >&2
-  echo "  1) Ministral-3-14B       (port 8081, 256K ctx)" >&2
-  echo "  2) Devstral-Small-2-24B  (port 8082, 384K ctx)" >&2
-  echo "  3) Gemma-4-26B-A4B-it    (port 8083, 256K ctx, MTP)" >&2
-  echo "  4) Gemma-4-E4B-it       (port 8084, 128K ctx)" >&2
-  echo "  5) Gemma-4-E2B-it       (port 8085, 128K ctx)" >&2
-  echo "  6) Qwen3.6-35B-A3B      (port 8086, 256K ctx, MTP)" >&2
-  echo "  7) Download ALL models" >&2
+  echo "  1) Ministral-3-14B       (256K ctx, Q4_K_M)" >&2
+  echo "  2) Devstral-Small-2-24B  (256K ctx, Q4_K_M)" >&2
+  echo "  3) Gemma-4-26B-A4B-it    (256K ctx, Q4_K_M, MTP)" >&2
+  echo "  4) Gemma-4-E4B-it       (128K ctx, Q4_K_M)" >&2
+  echo "  5) Gemma-4-E2B-it       (128K ctx, Q4_K_M)" >&2
+  echo "  6) Qwen3.6-35B-A3B      (256K ctx, IQ4_XS, MTP)" >&2
+  echo "  7) LFM3-VL-2B           (128K ctx, BF16, vision)" >&2
+  echo "  8) Download ALL models" >&2
   echo "  0) Exit" >&2
   echo "" >&2
-  echo "  Or run: $0 <ministral|devstral|gemma4|gemma4_small|gemma4_e2b|qwen36|all>" >&2
+  echo "  Or run: $0 <ministral|devstral|gemma4|gemma4_small|gemma4_e2b|qwen36|lfm3vl|all>" >&2
   echo "" >&2
 
   local choice
   while true; do
-    read -rp "Select model [1-6, 0=exit]: " choice
+    read -rp "Select model [1-8, 0=exit]: " choice
     case "$choice" in
       1) echo "ministral"; return 0 ;;
       2) echo "devstral"; return 0 ;;
@@ -573,7 +853,8 @@ show_menu() {
       4) echo "gemma4_small"; return 0 ;;
       5) echo "gemma4_e2b"; return 0 ;;
       6) echo "qwen36"; return 0 ;;
-      7) echo "all"; return 0 ;;
+      7) echo "lfm3vl"; return 0 ;;
+      8) echo "all"; return 0 ;;
       0) echo "exit"; return 0 ;;
       *) warn "Invalid choice." ;;
     esac
@@ -593,34 +874,59 @@ main() {
   fi
 
   case "$selected" in
-    all)
+    ministral)
       install_llamacpp
-      local failed=0 key
-      for key in $MODEL_KEYS; do
-        download_model "$key" || failed=$((failed + 1))
-      done
-      if [[ "$failed" -gt 0 ]]; then
-        warn "$failed model download(s) failed."
-      fi
-      log "All models downloaded. Use $0 <model> to start a server."
-      [[ "$failed" -eq 0 ]] || exit 1
+      download_ministral || die "Model download failed — aborting."
+      check_memory_ministral
+      start_ministral
+      ;;
+    devstral)
+      install_llamacpp
+      download_devstral || die "Model download failed — aborting."
+      check_memory_devstral
+      start_devstral
+      ;;
+    gemma4)
+      install_llamacpp
+      download_gemma4 || die "Model download failed — aborting."
+      check_memory_gemma4
+      start_gemma4
+      ;;
+    gemma4_small)
+      install_llamacpp
+      download_gemma4_small || die "Model download failed — aborting."
+      check_memory_gemma4_small
+      start_gemma4_small
+      ;;
+    gemma4_e2b)
+      install_llamacpp
+      download_gemma4_e2b || die "Model download failed — aborting."
+      check_memory_gemma4_e2b
+      start_gemma4_e2b
+      ;;
+    qwen36)
+      install_llamacpp
+      download_qwen36 || die "Model download failed — aborting."
+      check_memory_qwen36
+      start_qwen36
+      ;;
+    lfm3vl)
+      install_llamacpp
+      download_lfm3vl || die "Model download failed — aborting."
+      check_memory_lfm3vl
+      start_lfm3vl
+      ;;
+    all)
+      download_all
       ;;
     exit)
       log "Goodbye."
       exit 0
       ;;
     *)
-      local key
-      if key=$(resolve_key "$selected"); then
-        install_llamacpp
-        download_model "$key" || die "Model download failed — aborting."
-        check_memory "$key"
-        start_server "$key"
-      else
-        warn "Unknown model: $selected"
-        log "Valid choices: $MODEL_KEYS all"
-        exit 1
-      fi
+      warn "Unknown model: $selected"
+      log "Valid choices: ministral devstral gemma4 gemma4_small gemma4_e2b qwen36 lfm3vl all"
+      exit 1
       ;;
   esac
 }
