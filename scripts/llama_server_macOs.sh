@@ -15,8 +15,6 @@
 #   ./scripts/llama_server_macOs.sh gemma4_small # start Gemma-4-E4B-it
 #   ./scripts/llama_server_macOs.sh gemma4_e2b   # start Gemma-4-E2B-it
 #   ./scripts/llama_server_macOs.sh qwen36       # start Qwen3.6-35B-A3B
-#   ./scripts/llama_server_macOs.sh lfm25_24b    # start LFM2.5-24B-A2B
-#   ./scripts/llama_server_macOs.sh lfm25_1_2b   # start LFM2.5-1.2B-Instruct
 #   ./scripts/llama_server_macOs.sh all          # download all models (don't start)
 #
 # NOTE: this revision runs on the stock macOS /bin/bash 3.2 — no Homebrew
@@ -39,14 +37,15 @@ MODEL_BASE_DIR="$WORKDIR/models"
 # upgrade; asset names verified against b12387.
 LLAMACPP_TAG="b12387"
 
-# Unified port (configurable via LLAMA_SERVER_PORT env var, default 8080):
-# All models use the same port so client configs need no per-model tweaking.
+# Unified port: all models use the same port so client configs need no
+# per-model tweaking. The server is started/stopped by model key, but all
+# traffic flows through a single port.
 UNIFIED_PORT="${LLAMA_SERVER_PORT:-8080}"
 
 # ---------------------------------------------------------------------------
 # Model keys
 # ---------------------------------------------------------------------------
-MODEL_KEYS="ministral devstral gemma4 gemma4_small gemma4_e2b qwen36 lfm25_24b lfm25_1_2b"
+MODEL_KEYS="ministral devstral gemma4 gemma4_small gemma4_e2b qwen36"
 
 # ---------------------------------------------------------------------------
 # Model attribute lookup functions
@@ -62,8 +61,6 @@ model_name() {
     gemma4_small) echo "Gemma-4-E4B-it" ;;
     gemma4_e2b)   echo "Gemma-4-E2B-it" ;;
     qwen36)    echo "Qwen3.6-35B-A3B" ;;
-    lfm25_24b) echo "LFM2.5-24B-A2B" ;;
-    lfm25_1_2b) echo "LFM2.5-1.2B-Instruct" ;;
   esac
 }
 
@@ -75,8 +72,6 @@ model_file() {
     gemma4_small) echo "gemma-4-E4B-it-Q4_K_M.gguf" ;;
     gemma4_e2b)   echo "gemma-4-E2B-it-Q4_K_M.gguf" ;;
     qwen36)    echo "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf" ;;
-    lfm25_24b) echo "LFM2.5-24B-A2B-UD-Q4_K_XL.gguf" ;;
-    lfm25_1_2b) echo "LFM2.5-1.2B-Instruct-BF16.gguf" ;;
   esac
 }
 
@@ -88,8 +83,6 @@ model_mmproj_file() {
     gemma4_small) echo "mmproj-F16.gguf" ;;
     gemma4_e2b)   echo "mmproj-F16.gguf" ;;
     qwen36)    echo "mmproj-F32.gguf" ;;
-    lfm25_24b) echo "" ;;
-    lfm25_1_2b) echo "" ;;
   esac
 }
 
@@ -101,8 +94,6 @@ model_url() {
     gemma4_small) echo "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf?download=true" ;;
     gemma4_e2b)   echo "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf?download=true" ;;
     qwen36)    echo "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf?download=true" ;;
-    lfm25_24b) echo "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/main/LFM2.5-24B-A2B-UD-Q4_K_XL.gguf?download=true" ;;
-    lfm25_1_2b) echo "https://huggingface.co/unsloth/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-BF16.gguf?download=true" ;;
   esac
 }
 
@@ -114,8 +105,6 @@ model_mmproj_url() {
     gemma4_small) echo "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/mmproj-F16.gguf?download=true" ;;
     gemma4_e2b)   echo "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/mmproj-F16.gguf?download=true" ;;
     qwen36)    echo "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/mmproj-F32.gguf?download=true" ;;
-    lfm25_24b) echo "" ;;
-    lfm25_1_2b) echo "" ;;
   esac
 }
 
@@ -124,8 +113,6 @@ model_mtp_file() {
   case "$1" in
     gemma4)    echo "mtp-gemma-4-26B-A4B-it.gguf" ;;
     qwen36)    echo "Qwen3.6-35B-A3B-MTP-draft.gguf" ;;
-    lfm25_24b) echo "" ;;
-    lfm25_1_2b) echo "" ;;
     *)         echo "" ;;
   esac
 }
@@ -134,8 +121,6 @@ model_mtp_url() {
   case "$1" in
     gemma4)    echo "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/mtp-gemma-4-26B-A4B-it.gguf?download=true" ;;
     qwen36)    echo "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-MTP-draft.gguf?download=true" ;;
-    lfm25_24b) echo "" ;;
-    lfm25_1_2b) echo "" ;;
     *)         echo "" ;;
   esac
 }
@@ -149,8 +134,6 @@ model_context() {
     gemma4_small) echo "131072" ;;
     gemma4_e2b)   echo "131072" ;;
     qwen36)    echo "262144" ;;
-    lfm25_24b) echo "131072" ;;
-    lfm25_1_2b) echo "32768" ;;
   esac
 }
 
@@ -163,9 +146,11 @@ model_npredict() {
     gemma4_small) echo "-1" ;;
     gemma4_e2b)   echo "-1" ;;
     qwen36)    echo "-1" ;;
-    lfm25_24b) echo "-1" ;;
-    lfm25_1_2b) echo "-1" ;;
   esac
+}
+
+model_port() {
+  echo "$UNIFIED_PORT"
 }
 
 # Per-model hyperparameters
@@ -177,8 +162,6 @@ model_cache_type_k() {
     gemma4_small) echo "q4_0" ;;
     gemma4_e2b)   echo "q4_0" ;;
     qwen36)    echo "q8_0" ;;
-    lfm25_24b) echo "q8_0" ;;
-    lfm25_1_2b) echo "q4_0" ;;
   esac
 }
 
@@ -190,8 +173,6 @@ model_cache_type_v() {
     gemma4_small) echo "q4_0" ;;
     gemma4_e2b)   echo "q4_0" ;;
     qwen36)    echo "q8_0" ;;
-    lfm25_24b) echo "q8_0" ;;
-    lfm25_1_2b) echo "q4_0" ;;
   esac
 }
 
@@ -203,8 +184,6 @@ model_batch_size() {
     gemma4_small) echo "256" ;;
     gemma4_e2b)   echo "256" ;;
     qwen36)    echo "512" ;;
-    lfm25_24b) echo "1024" ;;
-    lfm25_1_2b) echo "256" ;;
   esac
 }
 
@@ -216,8 +195,6 @@ model_ubatch_size() {
     gemma4_small) echo "256" ;;
     gemma4_e2b)   echo "256" ;;
     qwen36)    echo "512" ;;
-    lfm25_24b) echo "1024" ;;
-    lfm25_1_2b) echo "256" ;;
   esac
 }
 
@@ -229,8 +206,6 @@ model_temp() {
     gemma4_small) echo "0.7" ;;
     gemma4_e2b)   echo "1.0" ;;
     qwen36)    echo "0.7" ;;
-    lfm25_24b) echo "0.4" ;;
-    lfm25_1_2b) echo "0.1" ;;
   esac
 }
 
@@ -242,8 +217,6 @@ model_top_p() {
     gemma4_small) echo "0.8" ;;
     gemma4_e2b)   echo "0.95" ;;
     qwen36)    echo "0.9" ;;
-    lfm25_24b) echo "0.4" ;;
-    lfm25_1_2b) echo "0.1" ;;
   esac
 }
 
@@ -255,8 +228,6 @@ model_top_k() {
     gemma4_small) echo "25" ;;
     gemma4_e2b)   echo "64" ;;
     qwen36)    echo "50" ;;
-    lfm25_24b) echo "50" ;;
-    lfm25_1_2b) echo "50" ;;
   esac
 }
 
@@ -312,8 +283,6 @@ check_memory() {
     gemma4_small) min_gb=24 ;;
     qwen36)    min_gb=32 ;;
     gemma4_e2b)   min_gb=24 ;;
-    lfm25_24b) min_gb=32 ;;
-    lfm25_1_2b) min_gb=8 ;;
     *)         min_gb=16 ;;
   esac
   if [[ "$ram_gb" -gt 0 ]] && [[ "$ram_gb" -lt "$min_gb" ]]; then
@@ -390,12 +359,12 @@ download_model() {
     log "Model already present: $model_file"
   fi
 
-  if [[ -n "$mmproj_file" ]] && [[ ! -s "$model_dir/$mmproj_file" ]]; then
+  if [[ ! -s "$model_dir/$mmproj_file" ]]; then
     log "Downloading $(model_name "$key") mmproj…"
     fetch -C - -o "$model_dir/$mmproj_file" "$mmproj_url" \
       || { warn "mmproj download failed: $mmproj_file"; return 1; }
   else
-    [[ -n "$mmproj_file" ]] && log "mmproj already present: $mmproj_file" || log "No mmproj for this model — text-only."
+    log "mmproj already present: $mmproj_file"
   fi
 
   # MTP draft (only for models that ship one).
@@ -429,16 +398,15 @@ start_server() {
 
   log "Starting llama-server ($(model_name "$key"))…"
   log "  Model: $model_dir/$model_file"
-  log "  Port:  $UNIFIED_PORT"
+  log "  Port:  $(model_port "$key")"
   log "  Context: $(model_context "$key")"
   log "  Backend: Metal"
 
-  local mmproj_arg=""
-  if [[ -n "$mmproj_file" ]] && [[ -s "$model_dir/$mmproj_file" ]]; then
-    mmproj_arg="--mmproj \"$model_dir/$mmproj_file\""
-    log "  mmproj: $mmproj_file"
+  local mmproj_args=()
+  if [[ -s "$model_dir/$mmproj_file" ]]; then
+    mmproj_args=(--mmproj "$model_dir/$mmproj_file")
   else
-    [[ -n "$mmproj_file" ]] && log "  mmproj: not found — running text-only." || log "  mmproj: not needed (text-only model)."
+    log "  mmproj not found — running text-only."
   fi
 
   case "$key" in
@@ -448,7 +416,7 @@ start_server() {
         log "  MTP: on (draft-mtp, mtp-gemma-4-26B-A4B-it.gguf)"
         exec llama-server \
           -m "$model_dir/$model_file" \
-          $mmproj_arg \
+          ${mmproj_args[@]+"${mmproj_args[@]}"} \
           --spec-type draft-mtp --spec-draft-model "$model_dir/mtp-gemma-4-26B-A4B-it.gguf" \
           --alias "$key" \
           --jinja \
@@ -466,13 +434,13 @@ start_server() {
           --top-p "$(model_top_p "$key")" \
           --top-k "$(model_top_k "$key")" \
           --host 0.0.0.0 \
-          --port "$UNIFIED_PORT" \
+          --port "$(model_port "$key")" \
           --n-gpu-layers 999
       else
         log "  MTP: off (draft not found)"
         exec llama-server \
           -m "$model_dir/$model_file" \
-          $mmproj_arg \
+          ${mmproj_args[@]+"${mmproj_args[@]}"} \
           --alias "$key" \
           --jinja \
           --reasoning-budget 0 \
@@ -489,7 +457,7 @@ start_server() {
           --top-p "$(model_top_p "$key")" \
           --top-k "$(model_top_k "$key")" \
           --host 0.0.0.0 \
-          --port "$UNIFIED_PORT" \
+          --port "$(model_port "$key")" \
           --n-gpu-layers 999
       fi
       ;;
@@ -499,7 +467,7 @@ start_server() {
         log "  MTP: on (draft-mtp, Qwen3.6-35B-A3B-MTP-draft.gguf)"
         exec llama-server \
           -m "$model_dir/$model_file" \
-          $mmproj_arg \
+          ${mmproj_args[@]+"${mmproj_args[@]}"} \
           --spec-type draft-mtp --spec-draft-model "$model_dir/Qwen3.6-35B-A3B-MTP-draft.gguf" \
           --alias "$key" \
           --jinja \
@@ -517,13 +485,13 @@ start_server() {
           --top-p "$(model_top_p "$key")" \
           --top-k "$(model_top_k "$key")" \
           --host 0.0.0.0 \
-          --port "$UNIFIED_PORT" \
+          --port "$(model_port "$key")" \
           --n-gpu-layers 999
       else
         log "  MTP: off (draft not found)"
         exec llama-server \
           -m "$model_dir/$model_file" \
-          $mmproj_arg \
+          ${mmproj_args[@]+"${mmproj_args[@]}"} \
           --alias "$key" \
           --jinja \
           --reasoning-budget 0 \
@@ -540,15 +508,15 @@ start_server() {
           --top-p "$(model_top_p "$key")" \
           --top-k "$(model_top_k "$key")" \
           --host 0.0.0.0 \
-          --port "$UNIFIED_PORT" \
+          --port "$(model_port "$key")" \
           --n-gpu-layers 999
       fi
       ;;
-    ministral|devstral|gemma4_small|gemma4_e2b|lfm25_24b|lfm25_1_2b) \
+    ministral|devstral|gemma4_small|gemma4_e2b)\
       # No MTP support — single command path
       exec llama-server \
         -m "$model_dir/$model_file" \
-        $mmproj_arg \
+        ${mmproj_args[@]+"${mmproj_args[@]}"} \
         --alias "$key" \
         --jinja \
         --reasoning-budget 0 \
@@ -565,7 +533,7 @@ start_server() {
         --top-p "$(model_top_p "$key")" \
         --top-k "$(model_top_k "$key")" \
         --host 0.0.0.0 \
-        --port "$UNIFIED_PORT" \
+        --port "$(model_port "$key")" \
         --n-gpu-layers 999
       ;;
     *)
@@ -583,24 +551,21 @@ show_menu() {
   echo "  AI-Builder — llama.cpp Server (macOS)" >&2
   echo "============================================" >&2
   echo "" >&2
-  echo "  1) Ministral-3-14B       (256K ctx)" >&2
-  echo "  2) Devstral-Small-2-24B  (256K ctx)" >&2
-  echo "  3) Gemma-4-26B-A4B-it    (256K ctx, MTP)" >&2
-  echo "  4) Gemma-4-E4B-it       (128K ctx)" >&2
-  echo "  5) Gemma-4-E2B-it       (128K ctx)" >&2
-  echo "  6) Qwen3.6-35B-A3B      (256K ctx, MTP)" >&2
-  echo "  8) LFM2.5-24B-A2B       (128K ctx)" >&2
-  echo "  9) LFM2.5-1.2B-Instruct (32K ctx)" >&2
+  echo "  1) Ministral-3-14B       (port 8081, 256K ctx)" >&2
+  echo "  2) Devstral-Small-2-24B  (port 8082, 384K ctx)" >&2
+  echo "  3) Gemma-4-26B-A4B-it    (port 8083, 256K ctx, MTP)" >&2
+  echo "  4) Gemma-4-E4B-it       (port 8084, 128K ctx)" >&2
+  echo "  5) Gemma-4-E2B-it       (port 8085, 128K ctx)" >&2
+  echo "  6) Qwen3.6-35B-A3B      (port 8086, 256K ctx, MTP)" >&2
   echo "  7) Download ALL models" >&2
   echo "  0) Exit" >&2
   echo "" >&2
-  echo "  (all models use the same port: $UNIFIED_PORT)" >&2
+  echo "  Or run: $0 <ministral|devstral|gemma4|gemma4_small|gemma4_e2b|qwen36|all>" >&2
   echo "" >&2
-  echo "  Or run: $0 <ministral|devstral|gemma4|gemma4_small|gemma4_e2b|qwen36|lfm25_24b|lfm25_1_2b|all>" >&2
 
   local choice
   while true; do
-    read -rp "Select model [1-6,8-9, 0=exit]: " choice
+    read -rp "Select model [1-6, 0=exit]: " choice
     case "$choice" in
       1) echo "ministral"; return 0 ;;
       2) echo "devstral"; return 0 ;;
@@ -608,8 +573,6 @@ show_menu() {
       4) echo "gemma4_small"; return 0 ;;
       5) echo "gemma4_e2b"; return 0 ;;
       6) echo "qwen36"; return 0 ;;
-      8) echo "lfm25_24b"; return 0 ;;
-      9) echo "lfm25_1_2b"; return 0 ;;
       7) echo "all"; return 0 ;;
       0) echo "exit"; return 0 ;;
       *) warn "Invalid choice." ;;
