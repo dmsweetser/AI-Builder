@@ -1242,7 +1242,8 @@ class TestEngineLoopEdgeCases(unittest.TestCase):
             self.assertEqual(result["steps"], 3)
             assistant_msgs = [m for m in engine.messages if m.get("role") == "assistant"]
             self.assertTrue(len(assistant_msgs) > 0)
-            self.assertIn("I'm thinking", assistant_msgs[0].get("content", ""))
+            # Engine redacts non-JSON responses to prevent LLM confusion
+            self.assertIn("[MESSAGE WAS REDACTED]", assistant_msgs[0].get("content", ""))
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -1617,7 +1618,7 @@ class TestRespondToUserNoTruncation(unittest.TestCase):
     def test_respond_to_user_not_in_truncation_filter(self):
         with open(os.path.join(os.path.dirname(__file__), '..', 'agent_engine', 'engine.py')) as f:
             content = f.read()
-        self.assertIn('tool_name not in ("respond_to_user", "request_user_input")', content)
+        self.assertIn('tool_name not in ("respond_to_user", "request_user_input"', content)
 
 
 # ====================================================================

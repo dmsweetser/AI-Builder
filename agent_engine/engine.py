@@ -762,6 +762,8 @@ CRITICAL: You MUST take at least one tool call before using task_completed. You 
 - CRITICAL: After EVERY edit_file call (success or failure), you MUST re-read the file with read_file to see the current line numbers before making another edit. Line numbers drift after each edit — old numbers are unreliable.
 - CRITICAL: When edit_file returns an error with "REVISION CONTEXT", study it carefully. It shows the actual lines around your target — use those line numbers for your retry, not your original guess.
 - CRITICAL: After each edit, verify the result by re-reading the file. If the edit created duplicates, corruption, or wrong content, fix it immediately in the next step. Do NOT proceed with stale line numbers.
+- CRITICAL: If you receive an EDIT VERIFICATION FAILED message from the engine, you MUST immediately call read_file on that file, identify the duplicated sections, and use edit_file with empty content to delete them. Do NOT ignore verification failures.
+- CRITICAL: After making ANY edit_file change, call check_syntax to verify the file has no syntax errors. If check_syntax reports errors, fix them before proceeding to any other task.
 - edit_file takes flat parameters: path, line_start (int), line_end (int), content (string).
 - read_file is your default file reader — it includes size info (chars, lines, bytes) in its summary. If the file is large, its content may be truncated but the summary tells you the full size.
 - When a file is critical to understanding the task, prefer read_full_file to get the complete content in one call rather than risking truncated output with read_file.
@@ -1056,6 +1058,13 @@ class AgentEngine:
 
         # Allow user to continue after max_steps
         self._continue_requested = False
+
+        # --- Stuck-loop detection: track consecutive failed tool executions ---
+        # If the LLM keeps making the same type of error (e.g. bad edit_file
+        # line numbers, malformed syntax), the engine injects a stronger
+        # recovery prompt after N consecutive failures of the same type.
+        self._consecutive_failures: List[str] = []  # tool_name of last N failures
+        self._stuck_threshold = 3  # same tool fails N times in a row
 
         # --- In-memory job state repository ---
         # The repo is the authoritative source of truth for job status.
@@ -1611,6 +1620,63 @@ class AgentEngine:
                 if tool_calls:
                     tool_calls = [tool_calls[0]]  # Only first tool call
 
+                    # --- Format validation: detect non-JSON tool call syntax ---
+                    # Some models (especially non-thinking models) produce
+                    # malformed syntax like "<|tool_call>...<tool_call|>" instead
+                    # of valid JSON. Detect this early so we can give a precise
+                    # fix instead of silently failing.
+                    _raw_json_objs = _find_json_objects(response)
+                    raw_was_malformed = (
+                        "<|tool_call>" in response or
+                        "<tool_call|>" in response or
+                        ("call:" in response and "{" in response and
+                         not _raw_json_objs)  # no valid JSON objects found
+                    )
+                    if raw_was_malformed:
+                        self.logger.warning(
+                            f"Malformed tool call syntax detected at step {self.step_count}. "
+                            f"Model produced non-JSON syntax instead of valid JSON tool calls. "
+                            f"Injecting format correction."
+                        )
+                        self.step_history.append({
+                            "step": self.step_count,
+                            "tool": "llm_response",
+                            "params": {},
+                            "result": {
+                                "content": response[:500],
+                                "success": False,
+                                "error": "malformed_tool_call_syntax",
+                            },
+                            "timestamp": time.time(),
+                        })
+                        self._persist_step(self.step_count, self.step_history[-1])
+                        if self._step_callback:
+                            try:
+                                self._step_callback({
+                                    "type": "step",
+                                    "step": self.step_count,
+                                    "tool": "llm_response",
+                                    "params": {},
+                                    "result": {"success": False, "content": "Malformed syntax — LLM warned"},
+                                })
+                            except Exception:
+                                pass
+                        self.messages.append({
+                            "role": "user",
+                            "content": (
+                                "⚠ FORMAT ERROR: Your last response used invalid syntax "
+                                "(e.g. <|tool_call>...<tool_call|> or 'call:...' instead of JSON). "
+                                "You MUST output exactly ONE valid JSON object. "
+                                "Example:\n"
+                                "{\n"
+                                '  "tool": "list_directory",\n'
+                                '  "path": "."\n'
+                                "}\n"
+                                "No angle brackets, no 'call:' prefix, no markdown. Just pure JSON."
+                            ),
+                        })
+                        continue
+
                     # --- Repetition guard ---
                     # Check if this single response contains repeated sentences
                     # within itself (e.g. same sentence repeated many times).
@@ -1961,29 +2027,36 @@ class AgentEngine:
                             # Look for duplicate consecutive blocks (same 5-line window appearing 3+ times)
                             seen_windows: Dict[str, int] = {}
                             has_duplicates = False
+                            dup_count = 0
                             for i in range(len(lines) - 4):
                                 window = '|'.join(lines[i:i+5])
                                 seen_windows.setdefault(window, 0)
                                 seen_windows[window] += 1
                                 if seen_windows[window] >= 3:
                                     has_duplicates = True
-                                    break
+                                    dup_count += 1
                             if has_duplicates:
                                 self.logger.warning(
                                     f"  edit_file verification WARNING for '{edit_path}': "
                                     f"file appears to have duplicated content blocks. "
                                     f"Total lines: {len(verified_lines)}. "
+                                    f"Duplicate windows found: {dup_count}. "
                                     f"File may be corrupted by repeated edits."
                                 )
                                 self.messages.append({
                                     "role": "user",
                                     "content": (
-                                        f"⚠ EDIT VERIFICATION WARNING for '{edit_path}': "
-                                        f"file appears to have duplicated content (detected repeated 5-line blocks). "
-                                        f"Total lines: {len(verified_lines)}. "
-                                        f"This usually means a previous edit was applied on stale line numbers, "
-                                        f"causing content duplication. Read the file with read_file to see the current state, "
-                                        f"then fix any corrupted or duplicated sections."
+                                        f"⚠ EDIT VERIFICATION FAILED for '{edit_path}': "
+                                        f"the file has {dup_count} duplicated content sections "
+                                        f"(repeated 5-line blocks). Total lines: {len(verified_lines)}. "
+                                        f"This means a previous edit was applied on stale line numbers, "
+                                        f"causing content duplication.\n\n"
+                                        f"IMMEDIATE ACTION REQUIRED:\n"
+                                        f"1. Call read_file with path='{edit_path}' to see the current file.\n"
+                                        f"2. Identify the duplicated sections.\n"
+                                        f"3. Use edit_file to DELETE the duplicated sections (set content='' with the correct line range).\n"
+                                        f"4. Verify the fix by re-reading the file.\n"
+                                        f"DO NOT proceed with other edits until this file is fixed."
                                     ),
                                 })
                         except Exception as ve:
@@ -2034,6 +2107,41 @@ class AgentEngine:
                             })
                         except Exception:
                             pass
+
+                    # --- Stuck-loop detection ---
+                    # Track consecutive failures of the same tool. If the LLM
+                    # keeps failing on the same tool, inject a recovery prompt
+                    # that tells it to change strategy entirely.
+                    was_failure = not tool_result.get("success", True)
+                    if was_failure:
+                        self._consecutive_failures.append(tool_name)
+                    else:
+                        self._consecutive_failures.clear()
+
+                    if len(self._consecutive_failures) >= self._stuck_threshold:
+                        failed_tool = self._consecutive_failures[-1]
+                        self.logger.warning(
+                            f"  Stuck-loop detected: tool '{failed_tool}' failed "
+                            f"{len(self._consecutive_failures)} consecutive times. "
+                            f"Injecting recovery prompt."
+                        )
+                        self.messages.append({
+                            "role": "user",
+                            "content": (
+                                f"⚠ RECOVERY: You have failed {len(self._consecutive_failures)} "
+                                f"consecutive times on '{failed_tool}'. "
+                                f"This means your approach to this tool is not working. "
+                                f"Try a COMPLETELY DIFFERENT approach:\n"
+                                f"1. Step back and re-read the file with read_file first.\n"
+                                f"2. Verify the exact line numbers before editing.\n"
+                                f"3. Make a SMALLER, more focused change.\n"
+                                f"4. If the tool keeps failing, try a different tool entirely.\n"
+                                f"Example: Instead of edit_file, consider using write_file to "
+                                f"rewrite the entire file if the edits are too complex."
+                            ),
+                        })
+                        # Reset the counter so we don't spam recovery prompts
+                        self._consecutive_failures.clear()
 
                     # Continue to next step
                     continue
