@@ -72,7 +72,7 @@ model_file() {
     gemma4_e2b)   echo "gemma-4-E2B-it-Q4_K_M.gguf" ;;
     qwen36)    echo "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf" ;;
     lfm25_24b) echo "LFM2.5-24B-A2B-UD-Q4_K_XL.gguf" ;;
-    lfm25_1_2b) echo "LFM2.5-1.2B-Instruct-BF16.gguf.gguf" ;;
+    lfm25_1_2b) echo "LFM2.5-1.2B-Instruct-BF16.gguf" ;;
   esac
 }
 
@@ -98,7 +98,7 @@ model_url() {
     gemma4_e2b)   echo "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf?download=true" ;;
     qwen36)    echo "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf?download=true" ;;
     lfm25_24b) echo "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/main/LFM2.5-24B-A2B-UD-Q4_K_XL.gguf?download=true" ;;
-    lfm25_1_2b) echo "https://huggingface.co/unsloth/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-BF16.gguf.gguf?download=true" ;;
+    lfm25_1_2b) echo "https://huggingface.co/unsloth/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-BF16.gguf?download=true" ;;
   esac
 }
 

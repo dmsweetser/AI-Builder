@@ -77,7 +77,7 @@ model_file() {
     gemma4_e2b)   echo "gemma-4-E2B-it-Q4_K_M.gguf" ;;
     qwen36)    echo "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf" ;;
     lfm25_24b) echo "LFM2.5-24B-A2B-UD-Q4_K_XL.gguf" ;;
-    lfm25_1_2b) echo "LFM2.5-1.2B-Instruct-BF16.gguf.gguf" ;;
+    lfm25_1_2b) echo "LFM2.5-1.2B-Instruct-BF16.gguf" ;;
   esac
 }
 
