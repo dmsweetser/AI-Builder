@@ -236,18 +236,18 @@ if not exist "%~dp0models\Qwen3.6-35B-A3B-UD-IQ4_XS\Qwen3.6-35B-A3B-MTP-draft.gg
 goto :eof
 
 :download_lfm25_24b
-if not exist "%~dp0models\LFM2.5-24B-A2B-UD-Q4_K_M" mkdir "%~dp0models\LFM2.5-24B-A2B-UD-Q4_K_M"
-if not exist "%~dp0models\LFM2.5-24B-A2B-UD-Q4_K_M\LFM2.5-24B-A2B-UD-Q4_K_M.gguf" (
+if not exist "%~dp0models\LFM2.5-24B-A2B-UD-Q4_K_XL" mkdir "%~dp0models\LFM2.5-24B-A2B-UD-Q4_K_XL"
+if not exist "%~dp0models\LFM2.5-24B-A2B-UD-Q4_K_XL\LFM2.5-24B-A2B-UD-Q4_K_XL.gguf" (
   echo [llama_server] Downloading LFM2.5-24B-A2B model...
-  curl -fSL -k -C - -o "%~dp0models\LFM2.5-24B-A2B-UD-Q4_K_M\LFM2.5-24B-A2B-UD-Q4_K_M.gguf" "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/main/LFM2.5-24B-A2B-UD-Q4_K_M.gguf?download=true" || ( echo [error] Model download failed. & exit /b 1 )
+  curl -fSL -k -C - -o "%~dp0models\LFM2.5-24B-A2B-UD-Q4_K_XL\LFM2.5-24B-A2B-UD-Q4_K_XL.gguf" "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/main/LFM2.5-24B-A2B-UD-Q4_K_XL.gguf?download=true" || ( echo [error] Model download failed. & exit /b 1 )
 ) else ( echo [llama_server] LFM2.5-24B-A2B model already present. )
 goto :eof
 
 :download_lfm25_1_2b
-if not exist "%~dp0models\LFM2.5-1.2B-Instruct-UD-Q4_K_M" mkdir "%~dp0models\LFM2.5-1.2B-Instruct-UD-Q4_K_M"
-if not exist "%~dp0models\LFM2.5-1.2B-Instruct-UD-Q4_K_M\LFM2.5-1.2B-Instruct-UD-Q4_K_M.gguf" (
+if not exist "%~dp0models\LFM2.5-1.2B-Instruct-BF16.gguf" mkdir "%~dp0models\LFM2.5-1.2B-Instruct-BF16.gguf"
+if not exist "%~dp0models\LFM2.5-1.2B-Instruct-BF16.gguf\LFM2.5-1.2B-Instruct-BF16.gguf.gguf" (
   echo [llama_server] Downloading LFM2.5-1.2B-Instruct model...
-  curl -fSL -k -C - -o "%~dp0models\LFM2.5-1.2B-Instruct-UD-Q4_K_M\LFM2.5-1.2B-Instruct-UD-Q4_K_M.gguf" "https://huggingface.co/unsloth/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-UD-Q4_K_M.gguf?download=true" || ( echo [error] Model download failed. & exit /b 1 )
+  curl -fSL -k -C - -o "%~dp0models\LFM2.5-1.2B-Instruct-BF16.gguf\LFM2.5-1.2B-Instruct-BF16.gguf.gguf" "https://huggingface.co/unsloth/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-BF16.gguf.gguf?download=true" || ( echo [error] Model download failed. & exit /b 1 )
 ) else ( echo [llama_server] LFM2.5-1.2B-Instruct model already present. )
 goto :eof
 
@@ -307,15 +307,15 @@ llama-server -m "%MODEL_DIR%\Qwen3.6-35B-A3B-UD-IQ4_XS.gguf" !MM! !MTP! --alias 
 exit /b
 
 :start_lfm25_24b
-set "MODEL_DIR=%~dp0models\LFM2.5-24B-A2B-UD-Q4_K_M"
+set "MODEL_DIR=%~dp0models\LFM2.5-24B-A2B-UD-Q4_K_XL"
 set "MM="
 echo [llama_server] Starting llama-server (LFM2.5-24B-A2B)...
-llama-server -m "%MODEL_DIR%\LFM2.5-24B-A2B-UD-Q4_K_M.gguf" !MM! --alias lfm25_24b --jinja --reasoning-budget 0 --reasoning off --chat-template-kwargs '{"enable_thinking":false}' --flash-attn on -c 131072 -n -1 --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 1024 --ubatch-size 1024 --temp 0.1 --top-p 0.1 --top-k 50 --host 0.0.0.0 --port 8080 !GPU!
+llama-server -m "%MODEL_DIR%\LFM2.5-24B-A2B-UD-Q4_K_XL.gguf" !MM! --alias lfm25_24b --jinja --reasoning-budget 0 --reasoning off --chat-template-kwargs '{"enable_thinking":false}' --flash-attn on -c 131072 -n -1 --cache-type-k q8_0 --cache-type-v q8_0 --batch-size 1024 --ubatch-size 1024 --temp 0.1 --top-p 0.1 --top-k 50 --host 0.0.0.0 --port 8080 !GPU!
 exit /b
 
 :start_lfm25_1_2b
-set "MODEL_DIR=%~dp0models\LFM2.5-1.2B-Instruct-UD-Q4_K_M"
+set "MODEL_DIR=%~dp0models\LFM2.5-1.2B-Instruct-BF16.gguf"
 set "MM="
 echo [llama_server] Starting llama-server (LFM2.5-1.2B-Instruct)...
-llama-server -m "%MODEL_DIR%\LFM2.5-1.2B-Instruct-UD-Q4_K_M.gguf" !MM! --alias lfm25_1_2b --jinja --reasoning-budget 0 --reasoning off --chat-template-kwargs '{"enable_thinking":false}' --flash-attn on -c 32768 -n -1 --cache-type-k q4_0 --cache-type-v q4_0 --batch-size 256 --ubatch-size 256 --temp 0.1 --top-p 0.1 --top-k 50 --host 0.0.0.0 --port 8080 !GPU!
+llama-server -m "%MODEL_DIR%\LFM2.5-1.2B-Instruct-BF16.gguf.gguf" !MM! --alias lfm25_1_2b --jinja --reasoning-budget 0 --reasoning off --chat-template-kwargs '{"enable_thinking":false}' --flash-attn on -c 32768 -n -1 --cache-type-k q4_0 --cache-type-v q4_0 --batch-size 256 --ubatch-size 256 --temp 0.1 --top-p 0.1 --top-k 50 --host 0.0.0.0 --port 8080 !GPU!
 exit /b
