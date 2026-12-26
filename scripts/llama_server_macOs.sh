@@ -180,7 +180,7 @@ model_batch_size() {
   case "$1" in
     ministral) echo "512" ;;
     devstral)  echo "1024" ;;
-    gemma4)    echo "1024" ;;
+    gemma4)    echo "512" ;;
     gemma4_small) echo "256" ;;
     gemma4_e2b)   echo "256" ;;
     qwen36)    echo "512" ;;
@@ -191,7 +191,7 @@ model_ubatch_size() {
   case "$1" in
     ministral) echo "512" ;;
     devstral)  echo "1024" ;;
-    gemma4)    echo "1024" ;;
+    gemma4)    echo "512" ;;
     gemma4_small) echo "256" ;;
     gemma4_e2b)   echo "256" ;;
     qwen36)    echo "512" ;;
