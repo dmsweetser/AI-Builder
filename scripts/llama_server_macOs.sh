@@ -229,7 +229,7 @@ model_temp() {
     gemma4_small) echo "0.7" ;;
     gemma4_e2b)   echo "1.0" ;;
     qwen36)    echo "0.7" ;;
-    lfm25_24b) echo "0.1" ;;
+    lfm25_24b) echo "0.4" ;;
     lfm25_1_2b) echo "0.1" ;;
   esac
 }
@@ -242,7 +242,7 @@ model_top_p() {
     gemma4_small) echo "0.8" ;;
     gemma4_e2b)   echo "0.95" ;;
     qwen36)    echo "0.9" ;;
-    lfm25_24b) echo "0.1" ;;
+    lfm25_24b) echo "0.4" ;;
     lfm25_1_2b) echo "0.1" ;;
   esac
 }
