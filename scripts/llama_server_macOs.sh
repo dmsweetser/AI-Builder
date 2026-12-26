@@ -395,12 +395,12 @@ download_model() {
     log "Model already present: $model_file"
   fi
 
-  if [[ ! -s "$model_dir/$mmproj_file" ]]; then
+  if [[ -n "$mmproj_file" ]] && [[ ! -s "$model_dir/$mmproj_file" ]]; then
     log "Downloading $(model_name "$key") mmproj…"
     fetch -C - -o "$model_dir/$mmproj_file" "$mmproj_url" \
       || { warn "mmproj download failed: $mmproj_file"; return 1; }
   else
-    log "mmproj already present: $mmproj_file"
+    [[ -n "$mmproj_file" ]] && log "mmproj already present: $mmproj_file" || log "No mmproj for this model — text-only."
   fi
 
   # MTP draft (only for models that ship one).
@@ -587,14 +587,14 @@ show_menu() {
   echo "  AI-Builder — llama.cpp Server (macOS)" >&2
   echo "============================================" >&2
   echo "" >&2
-  echo "  1) Ministral-3-14B       (port 8081, 256K ctx)" >&2
-  echo "  2) Devstral-Small-2-24B  (port 8082, 384K ctx)" >&2
-  echo "  3) Gemma-4-26B-A4B-it    (port 8083, 256K ctx, MTP)" >&2
-  echo "  4) Gemma-4-E4B-it       (port 8084, 128K ctx)" >&2
-  echo "  5) Gemma-4-E2B-it       (port 8085, 128K ctx)" >&2
-  echo "  6) Qwen3.6-35B-A3B      (port 8086, 256K ctx, MTP)" >&2
-  echo "  8) LFM2.5-24B-A2B       (port 8087, 128K ctx)" >&2
-  echo "  9) LFM2.5-1.2B-Instruct (port 8088, 32K ctx)" >&2
+  echo "  1) Ministral-3-14B       (port 8080, 256K ctx)" >&2
+  echo "  2) Devstral-Small-2-24B  (port 8080, 256K ctx)" >&2
+  echo "  3) Gemma-4-26B-A4B-it    (port 8080, 256K ctx, MTP)" >&2
+  echo "  4) Gemma-4-E4B-it       (port 8080, 128K ctx)" >&2
+  echo "  5) Gemma-4-E2B-it       (port 8080, 128K ctx)" >&2
+  echo "  6) Qwen3.6-35B-A3B      (port 8080, 256K ctx, MTP)" >&2
+  echo "  8) LFM2.5-24B-A2B       (port 8080, 128K ctx)" >&2
+  echo "  9) LFM2.5-1.2B-Instruct (port 8080, 32K ctx)" >&2
   echo "  7) Download ALL models" >&2
   echo "  0) Exit" >&2
   echo "" >&2

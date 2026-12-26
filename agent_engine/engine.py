@@ -16,6 +16,7 @@ from agent_engine._paths import get_exe_dir
 from agent_engine.security import SecurityError, ToolError, EngineError
 from agent_engine.tools import get_registry
 from agent_engine.tools.base import ToolResult
+from agent_engine.tools.check_syntax import CheckSyntaxTool
 from agent_engine import context_manager as ctx_mgr
 
 
@@ -1829,6 +1830,7 @@ class AgentEngine:
                     if rationale:
                         step_entry["rationale"] = rationale
 
+                    result = None  # default — overwritten by try block on success
                     try:
                         # Emit tool_start event before executing
                         if self._step_callback:
@@ -1989,6 +1991,71 @@ class AgentEngine:
                             "step_history": self.step_history,
                             "question": question,
                         }
+
+                    # --- Auto-post-tool: run check_syntax after file-modifying tools ---
+                    # Rather than relying on the system prompt to remind the LLM,
+                    # the engine automatically runs check_syntax on the affected
+                    # file whenever edit_file or write_file succeeds.  If syntax
+                    # errors are found, the engine feeds them back immediately so
+                    # the LLM can fix them before proceeding.
+                    if result is not None and tool_name in ("edit_file", "write_file") and result.success:
+                        _auto_path = params.get("path", "")
+                        if _auto_path:
+                            try:
+                                _synth_result = CheckSyntaxTool(self.root_dir).execute({"path": _auto_path})
+                                _synth_entry = {
+                                    "step": self.step_count,
+                                    "tool": "check_syntax",
+                                    "params": {"path": _auto_path},
+                                    "result": _synth_result.to_dict(),
+                                    "timestamp": time.time(),
+                                    "_auto": True,
+                                }
+                                self.step_history.append(_synth_entry)
+                                self._job_state_repo.append_step(self.job_id, _synth_entry)
+                                self._persist_step(self.step_count, _synth_entry)
+                                if self._step_callback:
+                                    try:
+                                        self._step_callback({
+                                            "type": "step",
+                                            "step": self.step_count,
+                                            "tool": "check_syntax",
+                                            "params": {"path": _auto_path},
+                                            "result": _synth_result.to_dict(),
+                                        })
+                                    except Exception:
+                                        pass
+                                if not _synth_result.success:
+                                    # Syntax error — feed it back so the LLM can fix it
+                                    self.logger.info(
+                                        f"  Auto check_syntax FAILED for '{_auto_path}': "
+                                        f"{_synth_result.content}"
+                                    )
+                                    self.messages.append({
+                                        "role": "user",
+                                        "content": (
+                                            f"⚠ AUTO SYNTAX CHECK FAILED for '{_auto_path}':\n"
+                                            f"{_synth_result.content}\n\n"
+                                            f"FIX THESE ERRORS before proceeding. "
+                                            f"Re-read the file with read_file, then use edit_file to correct the syntax errors."
+                                        ),
+                                    })
+                                    # Mark as failure for stuck-loop detection
+                                    was_failure = True
+                                    self._consecutive_failures.append("check_syntax")
+                                else:
+                                    self.logger.info(
+                                        f"  Auto check_syntax OK for '{_auto_path}'"
+                                    )
+                                    # Feed the OK result so the LLM sees the pass
+                                    self.messages.append({
+                                        "role": "user",
+                                        "content": f"[AUTO] check_syntax passed for '{_auto_path}'",
+                                    })
+                            except Exception as _synth_err:
+                                self.logger.warning(
+                                    f"  Auto check_syntax exception for '{_auto_path}': {_synth_err}"
+                                )
 
                     # Feed tool result back to LLM
                     self.logger.info(
