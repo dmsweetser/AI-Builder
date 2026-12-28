@@ -18,8 +18,6 @@ from agent_engine.tools import get_registry
 from agent_engine.tools.base import ToolResult
 from agent_engine import context_manager as ctx_mgr
 from agent_engine import auto_followup
-from agent_engine.tools.list_directory import ListDirectoryTool
-from agent_engine.tools.kb_tool import KBQueryTool
 
 
 import random as _random
@@ -1391,42 +1389,6 @@ class AgentEngine:
             **extra,
         )
 
-    def _auto_first_step(self) -> Optional[str]:
-        """Execute the first discovery step deterministically.
-
-        Instead of telling the LLM to call kb_query or list_directory,
-        the engine auto-executes them and injects the result into the
-        user prompt. This saves one LLM call and guarantees the
-        discovery step always happens.
-
-        Returns:
-            None — nothing to inject
-            str  — content to prepend to the user prompt
-        """
-        results_parts: List[str] = []
-
-        # 1. Auto-query the knowledge base (no domain → lists all domains)
-        try:
-            kb = KBQueryTool(self.root_dir)
-            kb_result = kb.execute({})
-            if kb_result.success and kb_result.content:
-                results_parts.append(f"[AUTO KB QUERY]\n{kb_result.content}")
-        except Exception as e:
-            logging.debug(f"Auto kb_query failed (non-critical): {e}")
-
-        # 2. Auto-list the project root directory
-        try:
-            ld = ListDirectoryTool(self.root_dir)
-            ld_result = ld.execute({"path": "."})
-            if ld_result.success and ld_result.content:
-                results_parts.append(f"[AUTO PROJECT STRUCTURE]\n{ld_result.content}")
-        except Exception as e:
-            logging.debug(f"Auto list_directory failed (non-critical): {e}")
-
-        if results_parts:
-            return "\n\n".join(results_parts)
-        return None
-
     def run(self) -> Dict[str, Any]:
         """Execute the agentic revision loop."""
         # Reload approved tools so any tools approved since the last run
@@ -1447,19 +1409,6 @@ class AgentEngine:
             # "start with list_directory" prompt.
             if len(self.messages) <= 1:
                 user_prompt = build_user_prompt(self.instructions)
-                # Inject auto-first-step results (kb_query + list_directory)
-                # into the user prompt so the LLM sees discovery data
-                # without needing to "decide" to call these tools.
-                auto_result = self._auto_first_step()
-                if auto_result:
-                    user_prompt = (
-                        f"{auto_result}\n\n"
-                        f"DISCOVERY COMPLETE — you already have the project structure "
-                        f"and any existing knowledge. Proceed directly to analyzing "
-                        f"and modifying the code.\n\n"
-                        f"{user_prompt}"
-                    )
-                    self.logger.info("Auto-first-step discovery injected into user prompt.")
                 self.messages.append({"role": "user", "content": user_prompt})
 
             # Main loop
@@ -2028,60 +1977,6 @@ class AgentEngine:
                     auto_msgs = auto_followup.build_auto_followup_messages(
                         tool_name, params, result, self.root_dir,
                     )
-
-                    # --- Auto-retry edit_file with corrected line numbers ---
-                    # If edit_file failed due to stale line numbers, try to
-                    # auto-correct and re-execute before sending the error
-                    # to the LLM. This eliminates one full LLM round-trip
-                    # for the common "line numbers shifted" failure mode.
-                    auto_retry = None
-                    if tool_name == "edit_file" and result is not None and not result.success:
-                        auto_retry = auto_followup.auto_fix_edit_file_line_numbers(
-                            tool_name, params, result, self.root_dir,
-                        )
-                        if auto_retry:
-                            logging.info(
-                                f"  edit_file failed — auto-correcting line numbers "
-                                f"(original error: {auto_retry['original_error'][:100]}...)"
-                            )
-                            # Re-execute with corrected params
-                            try:
-                                retry_result = self._execute_tool_interruptible(
-                                    "edit_file", auto_retry["params"],
-                                    self.root_dir, self.output_dir,
-                                    set(self.project_config.get("disabled_tools", [])),
-                                    job_id=self.job_id,
-                                )
-                                if retry_result and retry_result.success:
-                                    logging.info(
-                                        f"  edit_file auto-retry SUCCEEDED with corrected line numbers"
-                                    )
-                                    # Use the retry result instead of the original
-                                    result = retry_result
-                                    step_entry = self._build_tool_result_entry(
-                                        "edit_file", auto_retry["params"], result, rationale
-                                    )
-                                    step_entry["result"]["content"] = (
-                                        f"[AUTO-RETRY] edit_file failed with stale line numbers — "
-                                        f"auto-corrected and re-executed successfully.\n\n"
-                                        f"Original error: {auto_retry['original_error'][:200]}\n\n"
-                                        f"{step_entry['result'].get('content', '')}"
-                                    )
-                                    # Re-run auto-verification on the successful retry
-                                    auto_msgs = auto_followup.build_auto_followup_messages(
-                                        "edit_file", auto_retry["params"], result, self.root_dir,
-                                    )
-                                    tool_result = step_entry["result"]
-                                    was_failure = False  # retry succeeded
-                                else:
-                                    logging.info(
-                                        f"  edit_file auto-retry also failed — falling back to LLM"
-                                    )
-                                    # Fall through to normal error handling
-                            except Exception as e:
-                                logging.warning(f"  edit_file auto-retry exception: {e}")
-                                # Fall through to normal error handling
-
                     for msg in auto_msgs:
                         self.messages.append(msg)
                         # Track auto-follow-up failures for stuck-loop detection
