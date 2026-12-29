@@ -65,14 +65,14 @@ if exist "%LLAMA_DIR%\llama-server.exe" goto :after_install
 
 if "%HAS_CUDA%"=="1" (
   if exist "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13" (
-    curl -fSL -k -o "%TEMP%\llama.zip" "https://github.com/ggml-org/llama.cpp/releases/download/b12387/llama-b12387-bin-win-cuda-13.5-x64.zip"
-    curl -fSL -k -o "%TEMP%\cudart.zip" "https://github.com/ggml-org/llama.cpp/releases/download/b12387/cudart-llama-bin-win-cuda-13.5-x64.zip"
+    curl -fSL -k -o "%TEMP%\llama.zip" "https://github.com/ggml-org/llama.cpp/releases/download/b13802/llama-b13802-bin-win-cuda-13.5-x64.zip"
+    curl -fSL -k -o "%TEMP%\cudart.zip" "https://github.com/ggml-org/llama.cpp/releases/download/b13802/cudart-llama-bin-win-cuda-13.5-x64.zip"
   ) else (
-    curl -fSL -k -o "%TEMP%\llama.zip" "https://github.com/ggml-org/llama.cpp/releases/download/b12387/llama-b12387-bin-win-cuda-12.4-x64.zip"
-    curl -fSL -k -o "%TEMP%\cudart.zip" "https://github.com/ggml-org/llama.cpp/releases/download/b12387/cudart-llama-bin-win-cuda-12.4-x64.zip"
+    curl -fSL -k -o "%TEMP%\llama.zip" "https://github.com/ggml-org/llama.cpp/releases/download/b13802/llama-b13802-bin-win-cuda-12.4-x64.zip"
+    curl -fSL -k -o "%TEMP%\cudart.zip" "https://github.com/ggml-org/llama.cpp/releases/download/b13802/cudart-llama-bin-win-cuda-12.4-x64.zip"
   )
 ) else (
-  curl -fSL -k -o "%TEMP%\llama.zip" "https://github.com/ggml-org/llama.cpp/releases/download/b12387/llama-b12387-bin-win-cpu-x64.zip"
+  curl -fSL -k -o "%TEMP%\llama.zip" "https://github.com/ggml-org/llama.cpp/releases/download/b13802/llama-b13802-bin-win-cpu-x64.zip"
 ) || ( echo [error] Download failed. & exit /b 1 )
 
 if not exist "%LLAMA_DIR%" mkdir "%LLAMA_DIR%"
@@ -186,7 +186,7 @@ if not defined LEGACY_MTP_FILE if defined LEGACY_MTP_URL (
 REM Auto-derive model name and display from filename if not specified
 if not defined LEGACY_NAME (
   for %%F in ("%MODEL_FILE%") do set "_base=%%~nF"
-  set "_base=!_base:.-= !& set "_base=!_base:.gguf=& set "_base=!_base:.bin=!"
+  set "_base=!_base:.gguf=& set "_base=!_base:.bin=!& set "_base=!_base: =_!"
   set "LEGACY_NAME=!_base!"
   set "LEGACY_DISPLAY=!_base!"
 )
@@ -242,14 +242,14 @@ echo.
 echo :install_llamacpp
 echo if ^"%%HAS_CUDA%%%%"==^"1^^" (
 echo   if exist ^"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13^^" (
-echo     curl -fSL -k -o ^"%%TEMP%%\llama.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b12387/llama-b12387-bin-win-cuda-13.5-x64.zip^"
-echo     curl -fSL -k -o ^"%%TEMP%%\cudart.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b12387/cudart-llama-bin-win-cuda-13.5-x64.zip^"
+echo     curl -fSL -k -o ^"%%TEMP%%\llama.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b13802/llama-b13802-bin-win-cuda-13.5-x64.zip^"
+echo     curl -fSL -k -o ^"%%TEMP%%\cudart.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b13802/cudart-llama-bin-win-cuda-13.5-x64.zip^"
 echo   ) else (
-echo     curl -fSL -k -o ^"%%TEMP%%\llama.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b12387/llama-b12387-bin-win-cuda-12.4-x64.zip^"
-echo     curl -fSL -k -o ^"%%TEMP%%\cudart.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b12387/cudart-llama-bin-win-cuda-12.4-x64.zip^"
+echo     curl -fSL -k -o ^"%%TEMP%%\llama.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b13802/llama-b13802-bin-win-cuda-12.4-x64.zip^"
+echo     curl -fSL -k -o ^"%%TEMP%%\cudart.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b13802/cudart-llama-bin-win-cuda-12.4-x64.zip^"
 echo   )
 echo ) else (
-echo   curl -fSL -k -o ^"%%TEMP%%\llama.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b12387/llama-b12387-bin-win-cpu-x64.zip^"
+echo   curl -fSL -k -o ^"%%TEMP%%\llama.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b13802/llama-b13802-bin-win-cpu-x64.zip^"
 echo ) || ( echo [error] Download failed. ^& exit /b 1 )
 echo.
 echo if not exist ^"%%LLAMA_DIR%%%\" mkdir ^"%%LLAMA_DIR%%%\"
@@ -279,13 +279,13 @@ echo :after_install
 echo.
 echo REM --- Model parameters (baked in at generation time) ---
 echo set "MODEL_NAME=%LEGACY_NAME%"
-echo set "MODEL_URL=%LEGACY_URL%"
+echo set "MODEL_URL=!LEGACY_URL:?=!"
 echo set "DISPLAY_NAME=%LEGACY_DISPLAY%"
 echo set "MODEL_FILE=%MODEL_FILE%"
 echo set "MMPROJ_FILE=%MMPROJ_FILE%"
-echo set "MMPROJ_URL=%LEGACY_MMPROJ_URL%"
+echo set "MMPROJ_URL=!LEGACY_MMPROJ_URL:?=!"
 echo set "MTP_FILE=%MTP_FILE%"
-echo set "MTP_URL=%LEGACY_MTP_URL%"
+echo set "MTP_URL=!LEGACY_MTP_URL:?=!"
 echo set "CONTEXT=%CONTEXT%"
 echo set "TEMP=%TEMP%"
 echo set "TOP_P=%TOP_P%"
@@ -378,7 +378,7 @@ if not defined MTP_FILE if defined MTP_URL (
 REM Auto-derive model name and display from filename if not specified
 if not defined LEGACY_NAME (
   for %%F in ("%MODEL_FILE%") do set "_base=%%~nF"
-  set "_base=!_base:.-= !& set "_base=!_base:.gguf=& set "_base=!_base:.bin=!"
+  set "_base=!_base:.gguf=& set "_base=!_base:.bin=!& set "_base=!_base: =_!"
   set "LEGACY_NAME=!_base!"
   set "LEGACY_DISPLAY=!_base!"
 )
@@ -451,14 +451,14 @@ echo.
 echo :install_llamacpp
 echo if ^"%%HAS_CUDA%%%%"==^"1^^" (
 echo   if exist ^"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13^^" (
-echo     curl -fSL -k -o ^"%%TEMP%%\llama.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b12387/llama-b12387-bin-win-cuda-13.5-x64.zip^"
-echo     curl -fSL -k -o ^"%%TEMP%%\cudart.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b12387/cudart-llama-bin-win-cuda-13.5-x64.zip^"
+echo     curl -fSL -k -o ^"%%TEMP%%\llama.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b13802/llama-b13802-bin-win-cuda-13.5-x64.zip^"
+echo     curl -fSL -k -o ^"%%TEMP%%\cudart.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b13802/cudart-llama-bin-win-cuda-13.5-x64.zip^"
 echo   ) else (
-echo     curl -fSL -k -o ^"%%TEMP%%\llama.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b12387/llama-b12387-bin-win-cuda-12.4-x64.zip^"
-echo     curl -fSL -k -o ^"%%TEMP%%\cudart.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b12387/cudart-llama-bin-win-cuda-12.4-x64.zip^"
+echo     curl -fSL -k -o ^"%%TEMP%%\llama.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b13802/llama-b13802-bin-win-cuda-12.4-x64.zip^"
+echo     curl -fSL -k -o ^"%%TEMP%%\cudart.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b13802/cudart-llama-bin-win-cuda-12.4-x64.zip^"
 echo   )
 echo ) else (
-echo   curl -fSL -k -o ^"%%TEMP%%\llama.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b12387/llama-b12387-bin-win-cpu-x64.zip^"
+echo   curl -fSL -k -o ^"%%TEMP%%\llama.zip^" ^"https://github.com/ggml-org/llama.cpp/releases/download/b13802/llama-b13802-bin-win-cpu-x64.zip^"
 echo ) || ( echo [error] Download failed. ^& exit /b 1 )
 echo.
 echo if not exist ^"%%LLAMA_DIR%%\" mkdir ^"%%LLAMA_DIR%%\"
@@ -488,13 +488,13 @@ echo :after_install
 echo.
 echo REM --- Model parameters (baked in at generation time) ---
 echo set "MODEL_NAME=%LEGACY_NAME%"
-echo set "MODEL_URL=%LEGACY_URL%"
+echo set "MODEL_URL=!LEGACY_URL:?=!"
 echo set "DISPLAY_NAME=%DISPLAY_NAME%"
 echo set "MODEL_FILE=%MODEL_FILE%"
 echo set "MMPROJ_FILE=%MMPROJ_FILE%"
-echo set "MMPROJ_URL=%LEGACY_MMPROJ_URL%"
+echo set "MMPROJ_URL=!LEGACY_MMPROJ_URL:?=!"
 echo set "MTP_FILE=%MTP_FILE%"
-echo set "MTP_URL=%LEGACY_MTP_URL%"
+echo set "MTP_URL=!LEGACY_MTP_URL:?=!"
 echo set "CONTEXT=%CONTEXT%"
 echo set "TEMP=%TEMP%"
 echo set "TOP_P=%TOP_P%"

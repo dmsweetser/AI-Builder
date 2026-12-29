@@ -21,7 +21,7 @@ WORKDIR="$(cd "$(dirname "$0")" && pwd)"
 LLAMACPP_DIR="$WORKDIR/llama.cpp-bin"
 MODEL_BASE_DIR="$WORKDIR/models"
 
-LLAMACPP_TAG="${LLAMACPP_TAG:-b12387}"
+LLAMACPP_TAG="${LLAMACPP_TAG:-b13802}"
 UNIFIED_PORT="${LLAMA_SERVER_PORT:-8080}"
 
 # ---------------------------------------------------------------------------
@@ -289,7 +289,7 @@ WORKDIR="$(cd "$(dirname "$0")" && pwd)"
 LLAMACPP_DIR="$WORKDIR/llama.cpp-bin"
 MODEL_BASE_DIR="$WORKDIR/models"
 
-LLAMACPP_TAG="${LLAMACPP_TAG:-b12387}"
+LLAMACPP_TAG="${LLAMACPP_TAG:-b13802}"
 UNIFIED_PORT="${LLAMA_SERVER_PORT:-8080}"
 
 # ---------------------------------------------------------------------------
@@ -480,13 +480,13 @@ RUNNER_EOF
 
 # Baked-in model parameters
 MODEL_NAME="${model_name:-}"
-MODEL_URL="${model_url:-}"
+MODEL_URL="${model_url%%\?*}"
 MODEL_FILE="$(basename "${model_url:-}" | sed 's/\\?.*//')"
 DISPLAY_NAME="${display_name:-}"
 MMPOJ_FILE="${mmproj_file:-}"
-MMPOJ_URL="${mmproj_url:-}"
+MMPOJ_URL="${mmproj_url%%\?*}"
 MTP_FILE="${mtp_file:-}"
-MTP_URL="${mtp_url:-}"
+MTP_URL="${mtp_url%%\?*}"
 CONTEXT="${context:-}"
 TEMP="${temp:-}"
 TOP_P="${top_p:-}"
@@ -550,7 +550,7 @@ run_interactive() {
   local _base="${_derived_file%.gguf}"
   _base="${_base%.bin}"
   local _auto_key
-  _auto_key="$(echo "$_base" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]//g')"
+  _auto_key="$(echo "$_base" | tr '[:upper:]' '[:lower:]' | tr ' ' '_' | sed 's/[^a-z0-9_-]//g')"
   local _auto_display
   _auto_display="$(echo "$_base" | sed 's/-/ /g; s/\b\(.\)/\u\1/g')"
   model_name="$(prompt "Model key (lowercase, e.g. mistral7b) [$_auto_key]" "$_auto_key")"
@@ -599,7 +599,7 @@ run_interactive() {
   if [[ -z "$model_name" ]]; then
     local base="${model_file%.gguf}"
     base="${base%.bin}"
-    model_name="$(echo "$base" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]//g')"
+    model_name="$(echo "$base" | tr '[:upper:]' '[:lower:]' | tr ' ' '_' | sed 's/[^a-z0-9_-]//g')"
     display_name="$(echo "$base" | sed 's/-/ /g; s/\b\(.\)/\u\1/g')"
   fi
 
