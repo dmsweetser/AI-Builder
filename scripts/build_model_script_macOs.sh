@@ -479,47 +479,47 @@ RUNNER_EOF
   cat >> "$runner_script" << RUNNER_PARAMS
 
 # Baked-in model parameters
-MODEL_NAME="${model_name}"
-MODEL_URL="${model_url}"
-MODEL_FILE="$(basename "$model_url" | sed 's/\\?.*//')"
-DISPLAY_NAME="${display_name}"
-MMPOJ_FILE="${mmproj_file}"
+MODEL_NAME="${model_name:-}"
+MODEL_URL="${model_url:-}"
+MODEL_FILE="$(basename "${model_url:-}" | sed 's/\\?.*//')"
+DISPLAY_NAME="${display_name:-}"
+MMPOJ_FILE="${mmproj_file:-}"
 MMPOJ_URL="${mmproj_url:-}"
 MTP_FILE="${mtp_file:-}"
 MTP_URL="${mtp_url:-}"
-CONTEXT="${context}"
-TEMP="${temp}"
-TOP_P="${top_p}"
-TOP_K="${top_k}"
-CACHE_TYPE_K="${cache_type_k}"
-CACHE_TYPE_V="${cache_type_v}"
-BATCH_SIZE="${batch_size}"
-UBATCH_SIZE="${ubatch_size}"
-HOST="${host}"
-REASONING="${reasoning}"
-REASONING_BUDGET="${reasoning_budget}"
-ENABLE_THINKING="${enable_thinking}"
-FLASH_ATTN="${flash_attn}"
-MIN_P="${min_p}"
-REPEAT_PENALTY="${repeat_penalty}"
+CONTEXT="${context:-}"
+TEMP="${temp:-}"
+TOP_P="${top_p:-}"
+TOP_K="${top_k:-}"
+CACHE_TYPE_K="${cache_type_k:-}"
+CACHE_TYPE_V="${cache_type_v:-}"
+BATCH_SIZE="${batch_size:-}"
+UBATCH_SIZE="${ubatch_size:-}"
+HOST="${host:-}"
+REASONING="${reasoning:-}"
+REASONING_BUDGET="${reasoning_budget:-}"
+ENABLE_THINKING="${enable_thinking:-}"
+FLASH_ATTN="${flash_attn:-}"
+MIN_P="${min_p:-}"
+REPEAT_PENALTY="${repeat_penalty:-}"
 
 install_llamacpp
 
-model_dir="$MODEL_BASE_DIR/$MODEL_NAME"
-mkdir -p "$model_dir"
+model_dir="\$MODEL_BASE_DIR/\$MODEL_NAME"
+mkdir -p "\$model_dir"
 
-download_model "$model_dir" "$MODEL_FILE" "$MODEL_URL" \
-  "$MMPOJ_FILE" "$MMPOJ_URL" "$MTP_FILE" "$MTP_URL" "$DISPLAY_NAME"
+download_model "\$model_dir" "\$MODEL_FILE" "\$MODEL_URL" \
+  "\$MMPOJ_FILE" "\$MMPOJ_URL" "\$MTP_FILE" "\$MTP_URL" "\$DISPLAY_NAME"
 
-start_model "$model_dir" "$MODEL_FILE" "$MMPOJ_FILE" "$MTP_FILE" \
-  "$CONTEXT" "$TEMP" "$TOP_P" "$TOP_K" \
-  "$CACHE_TYPE_K" "$CACHE_TYPE_V" \
-  "$BATCH_SIZE" "$UBATCH_SIZE" \
-  "$HOST" \
-  "$REASONING" "$REASONING_BUDGET" \
-  "$ENABLE_THINKING" "$FLASH_ATTN" \
-  "$MIN_P" "$REPEAT_PENALTY" \
-  "$MODEL_NAME" "$DISPLAY_NAME"
+start_model "\$model_dir" "\$MODEL_FILE" "\$MMPOJ_FILE" "\$MTP_FILE" \
+  "\$CONTEXT" "\$TEMP" "\$TOP_P" "\$TOP_K" \
+  "\$CACHE_TYPE_K" "\$CACHE_TYPE_V" \
+  "\$BATCH_SIZE" "\$UBATCH_SIZE" \
+  "\$HOST" \
+  "\$REASONING" "\$REASONING_BUDGET" \
+  "\$ENABLE_THINKING" "\$FLASH_ATTN" \
+  "\$MIN_P" "\$REPEAT_PENALTY" \
+  "\$MODEL_NAME" "\$DISPLAY_NAME"
 RUNNER_PARAMS
 
   chmod +x "$runner_script"
