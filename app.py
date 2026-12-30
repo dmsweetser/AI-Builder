@@ -292,6 +292,22 @@ def get_concurrent_job_info(pid):
         return False, None
 
 # --- Routes: Projects ---
+@app.route("/favicon.ico")
+@app.route("/static/favicon.ico")
+def favicon():
+    """Stub favicon: a 1x1 transparent GIF.
+
+    Browsers request /favicon.ico by default even when no <link rel="icon">
+    is present. Serving a real file with no-cache headers stops old clients
+    from keeping a stale cached icon from a previous version of the app.
+    """
+    resp = send_from_directory(_static_dir, "favicon.ico",
+                               mimetype="image/x-icon")
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["Expires"] = "0"
+    return resp
+
 @app.route("/")
 def index():
     projects = load_projects()

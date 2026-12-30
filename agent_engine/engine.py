@@ -755,7 +755,9 @@ COMPLETION:
 - If you are unsure whether the task is complete, review the task instructions and verify all requirements are met.
 
 -RULES:
-- edit_file takes flat parameters: path, line_start (int), line_end (int), content (string).
+- edit_file PREFERRED form (content-anchored, immune to line-number drift): path, old_text (exact text copied from a recent read), new_text (the replacement). old_text must appear exactly once in the file — include enough surrounding lines to make it unique. Do NOT guess line numbers when you can anchor on content.
+- edit_file line-range form (fallback only): path, line_start (int), line_end (int), content (string). Use it only when you cannot anchor on unique content (e.g. appending at end of file: line_start = line_end = total_lines + 1). Line numbers go stale after any edit that adds/removes lines — re-read before using them.
+- edit_file validates before writing: a replacement that would break Python syntax is REFUSED and the file is left unchanged, with the error and current lines shown. If an edit is refused, fix the replacement from the shown context — do not retry the same content. Unindented replacements inside indented blocks are re-indented automatically; if you see "INDENTATION AUTO-REPAIRED", verify the result.
 - read_file is your default file reader — it includes size info (chars, lines, bytes) in its summary. If the file is large, its content may be truncated but the summary tells you the full size.
 - When a file is critical to understanding the task, prefer read_full_file to get the complete content in one call rather than risking truncated output with read_file.
 - Use read_full_file when you need the complete file to make informed editing decisions — for example, when you need to see the full structure of a config file, a small module, or a file where context from the end is needed to edit the beginning correctly.

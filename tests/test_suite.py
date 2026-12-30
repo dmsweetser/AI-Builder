@@ -632,6 +632,96 @@ class TestFileSystemTools(unittest.TestCase):
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
+    # --- Content-anchored mode (small-model hardening) ---
+
+    def _edit_tmp(self, content, params, name='edit_test.py'):
+        tmpdir = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(tmpdir, name), 'w') as f:
+                f.write(content)
+            r = EditFileTool(tmpdir).execute(params)
+            with open(os.path.join(tmpdir, name)) as f:
+                final = f.read()
+            return r, final
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_edit_by_content_anchor(self):
+        r, final = self._edit_tmp(
+            'class Config:\n    peer_communication_enabled: bool = True\n',
+            {'path': 'edit_test.py',
+             'old_text': '    peer_communication_enabled: bool = True',
+             'new_text': '    peer_communication_enabled: bool = False'})
+        self.assertTrue(r.success, r.error)
+        self.assertIn('peer_communication_enabled: bool = False', final)
+
+    def test_edit_by_content_survives_line_drift(self):
+        # Anchor mode must work even if the model remembers stale line numbers.
+        r, final = self._edit_tmp(
+            'a = 1\nb = 2\nc = 3\n',
+            {'path': 'edit_test.py', 'old_text': 'b = 2', 'new_text': 'b = 20'})
+        self.assertTrue(r.success, r.error)
+        self.assertIn('b = 20', final)
+
+    def test_edit_by_content_missing_anchor_shows_current_lines(self):
+        r, final = self._edit_tmp(
+            'x = 1\ny = 2\n',
+            {'path': 'edit_test.py', 'old_text': 'y = 99', 'new_text': 'y = 3'})
+        self.assertFalse(r.success)
+        self.assertIn('not found', r.error.lower())
+        self.assertIn('y = 2', r.error)  # closest current line shown
+        self.assertEqual(final, 'x = 1\ny = 2\n')  # untouched
+
+    def test_edit_by_content_ambiguous_anchor_refused(self):
+        r, _ = self._edit_tmp(
+            'x = 1\nx = 1\n',
+            {'path': 'edit_test.py', 'old_text': 'x = 1', 'new_text': 'x = 2'})
+        self.assertFalse(r.success)
+        self.assertIn('matches 2 places', r.error)
+
+    def test_edit_by_content_fuzzy_whitespace_match(self):
+        r, final = self._edit_tmp(
+            'class Config:\n    peer_communication_enabled: bool = True\n',
+            {'path': 'edit_test.py',
+             'old_text': 'peer_communication_enabled: bool = True',
+             'new_text': '    peer_communication_enabled: bool = False'})
+        self.assertTrue(r.success, r.error)
+        self.assertIn('peer_communication_enabled: bool = False', final)
+
+    def test_edit_syntax_breaking_refused_before_write(self):
+        # The step-27 failure from the field log: dict entry into a dataclass.
+        r, final = self._edit_tmp(
+            'class Config:\n    be_presbyterian: bool = True\n'
+            '    peer_communication_enabled: bool = True\n',
+            {'path': 'edit_test.py', 'line_start': 3, 'line_end': 3,
+             'content': "'peer_communication_enabled': False"})
+        self.assertFalse(r.success)
+        self.assertIn('syntaxerror', r.error.lower())
+        self.assertIn('NOT changed', r.error)
+        self.assertIn('peer_communication_enabled: bool = True', final)
+
+    def test_edit_unindented_replacement_auto_repaired(self):
+        r, final = self._edit_tmp(
+            'def f():\n    return 1\n',
+            {'path': 'edit_test.py', 'line_start': 2, 'line_end': 2,
+             'content': 'return 2'})
+        self.assertTrue(r.success, r.error)
+        self.assertIn('    return 2', final)
+        self.assertIn('INDENTATION AUTO-REPAIRED', r.content)
+
+    def test_edit_missing_mode_params_gives_guidance(self):
+        r, _ = self._edit_tmp('x = 1\n', {'path': 'edit_test.py'})
+        self.assertFalse(r.success)
+        self.assertIn('old_text', r.error)
+
+    def test_edit_append_via_line_mode(self):
+        r, final = self._edit_tmp(
+            'x = 1\n',
+            {'path': 'edit_test.py', 'line_start': 2, 'line_end': 2,
+             'content': 'y = 2'})
+        self.assertTrue(r.success, r.error)
+        self.assertEqual(final, 'x = 1\ny = 2\n')
+
     def test_delete_file(self):
         tmpdir = tempfile.mkdtemp()
         try:
@@ -1834,19 +1924,22 @@ class TestAutoSyntaxCheckFollowup(unittest.TestCase):
         self.assertIn('"success": true', fu.messages[1]['content'])
 
     def test_syntax_error_after_edit_is_reported_as_failed_step(self):
+        # A syntax-breaking edit is now refused by edit_file itself
+        # (pre-write validation), so the file is never left broken and
+        # the auto check_syntax follow-up is not needed for this case.
         self._write('a.py', 'def f():\n    return 1\n')
         result = EditFileTool(self.tmpdir).execute(
             {'path': 'a.py', 'line_start': 2, 'line_end': 2, 'content': '    return 2 +\n'})
-        self.assertTrue(result.success)
+        self.assertFalse(result.success)
+        self.assertIn('SyntaxError', result.error)
+        with open(os.path.join(self.tmpdir, 'a.py')) as f:
+            self.assertEqual(f.read(), 'def f():\n    return 1\n')
+        # The failed-edit follow-up still re-reads the (unchanged) file.
         followups = self.auto_followup.run_auto_followups(
             'edit_file', {'path': 'a.py'}, result, self.tmpdir, step=4)
-        syntax = [fu for fu in followups if fu.step_entry is not None]
-        self.assertEqual(len(syntax), 1)
-        self.assertIsNotNone(syntax[0].step_entry)
-        assert syntax[0].step_entry is not None  # for type checkers
-        self.assertFalse(syntax[0].step_entry['result']['success'])
-        self.assertTrue(syntax[0].was_failure)
-        self.assertIn('SyntaxError', syntax[0].step_entry['result']['content'])
+        self.assertTrue(followups)
+        self.assertTrue(followups[0].was_failure)
+        self.assertIn('FAILED', followups[0].messages[0]['content'])
 
     def test_unsupported_extension_gets_no_syntax_step(self):
         self._write('notes.txt', 'hello\n')

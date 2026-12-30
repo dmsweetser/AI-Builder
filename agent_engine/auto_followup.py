@@ -247,6 +247,11 @@ def run_auto_followups(tool_name: str, params: Dict[str, Any],
                 "role": "user",
                 "content": (
                     f"⚠ {tool_name} FAILED{error_msg}\n"
+                    f"The file was NOT changed. Fix the problem using the "
+                    f"current content below — for edit_file, prefer "
+                    f"content-anchored mode (old_text copied exactly from "
+                    f"the lines below, new_text as its replacement) over "
+                    f"line numbers, and do not retry the same replacement.\n"
                     f"[AUTO] Re-read file with current line numbers:\n"
                     f"```\n{content}\n```"
                 ),
