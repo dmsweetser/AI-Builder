@@ -1039,7 +1039,14 @@ function renderKBContent(data) {
     if (data.map) {
         html += '<div class="kb-map">';
         html += '<h3>🗺️ ' + escapeHtml(data.map.title) + '</h3>';
-        html += '<div class="kb-map-content">' + formatMarkdown(data.map.content) + '</div>';
+        html += '<div class="kb-map-content" id="kb-map-view">' + formatMarkdown(data.map.content) + '</div>';
+        html += '<div style="margin-top:8px;"><button class="btn btn-xs btn-secondary" onclick="editKBMap()">EDIT MAP</button></div>';
+        html += '</div>';
+    } else if (_kbCurrentDomain) {
+        html += '<div class="kb-map">';
+        html += '<h3>🗺️ Mental Map</h3>';
+        html += '<div class="kb-map-content">No mental map yet for this domain.</div>';
+        html += '<div style="margin-top:8px;"><button class="btn btn-xs btn-secondary" onclick="editKBMap()">CREATE MAP</button></div>';
         html += '</div>';
     }
 
@@ -1065,6 +1072,8 @@ function renderKBContent(data) {
                     html += '</span>';
                 }
                 html += ' <span class="kb-meta">' + (e.created || '') + '</span>';
+                var isArchived = e.status === 'archived';
+                html += ' <button class="btn btn-xs ' + (isArchived ? 'btn-info' : 'btn-secondary') + '" onclick="archiveKBEntry(\'' + escapeHtml(e.filename) + '\', \'' + (isArchived ? 'unarchive' : 'archive') + '\')">' + (isArchived ? 'RESTORE' : 'ARCHIVE') + '</button>';
                 html += '</div>';
                 html += '<div class="kb-entry-content">' + formatMarkdown(e.content) + '</div>';
                 html += '</div>';
@@ -1076,6 +1085,101 @@ function renderKBContent(data) {
     }
 
     container.innerHTML = html;
+}
+
+function archiveKBEntry(filename, action) {
+    if (!_kbCurrentDomain || !_kbCurrentProjectId) {
+        showNotification('Please select a domain first.', 'error');
+        return;
+    }
+    fetch('/api/kb/archive', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            domain: _kbCurrentDomain,
+            project_id: _kbCurrentProjectId,
+            filename: filename,
+            action: action
+        })
+    })
+    .then(function(r) { return r.json().then(function(d) { return {ok: r.ok, data: d}; }); })
+    .then(function(res) {
+        if (!res.ok || res.data.error) {
+            showNotification((action === 'archive' ? 'Archive' : 'Restore') + ' failed: ' + (res.data.error || 'unknown error'), 'error');
+            return;
+        }
+        showNotification('Entry ' + (action === 'archive' ? 'archived' : 'restored') + ': ' + filename, 'success');
+        loadKBEntries();
+    })
+    .catch(function(err) {
+        showNotification('Archive request failed: ' + err.message, 'error');
+    });
+}
+
+function editKBMap() {
+    if (!_kbCurrentDomain) {
+        showNotification('Please select a domain first.', 'error');
+        return;
+    }
+    var view = document.getElementById('kb-map-view');
+    var container = document.querySelector('.kb-map');
+    if (!container) return;
+    // Fetch the raw file so the editor shows the exact body text.
+    fetch('/api/kb/map?domain=' + encodeURIComponent(_kbCurrentDomain))
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            var raw = data.raw || '';
+            // Strip frontmatter for editing — the server rebuilds it.
+            var body = raw;
+            if (raw.indexOf('---') === 0) {
+                var parts = raw.split('---');
+                if (parts.length >= 3) body = parts.slice(2).join('---').trim();
+            }
+            var editor = document.createElement('div');
+            editor.innerHTML =
+                '<textarea id="kb-map-editor" rows="16" style="width:100%;box-sizing:border-box;background:var(--mc-bg);color:var(--mc-text);border:2px solid var(--mc-border);padding:8px;font-family:monospace;font-size:11px;">' +
+                escapeHtml(body) + '</textarea>' +
+                '<div style="margin-top:8px;display:flex;gap:6px;">' +
+                '<button class="btn btn-xs btn-info" onclick="saveKBMap()">SAVE MAP</button>' +
+                '<button class="btn btn-xs btn-secondary" onclick="loadKBEntries()">CANCEL</button>' +
+                '</div>';
+            if (view) {
+                view.replaceWith(editor);
+            } else {
+                container.appendChild(editor);
+            }
+            var ta = document.getElementById('kb-map-editor');
+            if (ta) ta.focus();
+        })
+        .catch(function(err) {
+            showNotification('Failed to load map for editing: ' + err.message, 'error');
+        });
+}
+
+function saveKBMap() {
+    var ta = document.getElementById('kb-map-editor');
+    if (!ta || !_kbCurrentDomain) return;
+    fetch('/api/kb/map', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            domain: _kbCurrentDomain,
+            project_id: _kbCurrentProjectId,
+            content: ta.value
+        })
+    })
+    .then(function(r) { return r.json().then(function(d) { return {ok: r.ok, data: d}; }); })
+    .then(function(res) {
+        if (!res.ok || res.data.error) {
+            showNotification('Map save failed: ' + (res.data.error || 'unknown error'), 'error');
+            return;
+        }
+        showNotification('Mental map saved for domain: ' + _kbCurrentDomain, 'success');
+        loadKBEntries();
+    })
+    .catch(function(err) {
+        showNotification('Map save request failed: ' + err.message, 'error');
+    });
 }
 
 function exportKB(format) {

@@ -1775,6 +1775,133 @@ def api_kb_entries():
         app_logger.exception(f"KB entries error: {e}")
         return jsonify({"error": str(e), "entries": [], "map": None, "parent_domain": "none"}), 500
 
+
+def _kb_domain_path(domain: str):
+    """Resolve a KB domain to its directory, rejecting path traversal.
+
+    Returns (path, error_response) — exactly one is non-None.
+    """
+    from agent_engine.tools.kb_tool import _get_kb_base_path
+    if not domain or "/" in domain or "\\" in domain or domain in (".", ".."):
+        return None, (jsonify({"error": "invalid domain"}), 400)
+    kb_base = os.path.realpath(_get_kb_base_path())
+    dpath = os.path.realpath(os.path.join(kb_base, domain))
+    if os.path.commonpath([kb_base, dpath]) != kb_base or not os.path.isdir(dpath):
+        return None, (jsonify({"error": "domain not found"}), 404)
+    return dpath, None
+
+
+def _kb_entry_path(dpath: str, filename: str):
+    """Resolve an entry filename inside a domain dir, rejecting traversal
+    and metadata files (``_map.md``, ``_domain_meta.json``)."""
+    if (not filename or "/" in filename or "\\" in filename
+            or filename in (".", "..") or filename.startswith("_")
+            or not filename.endswith(".md")):
+        return None
+    fpath = os.path.realpath(os.path.join(dpath, filename))
+    if os.path.commonpath([os.path.realpath(dpath), fpath]) != os.path.realpath(dpath):
+        return None
+    return fpath
+
+
+@app.route("/api/kb/archive", methods=["POST"])
+def api_kb_archive():
+    """Archive or restore a KB entry (rename with/without 'archived_' prefix).
+
+    Mirrors the agent's kb_archive / kb_unarchive tools so the user can
+    manage entry visibility from the UI. Body: {domain, project_id,
+    filename, action: 'archive' | 'unarchive'}.
+    """
+    try:
+        data = request.get_json(silent=True) or {}
+        domain = data.get("domain", "")
+        filename = data.get("filename", "")
+        action = data.get("action", "archive")
+        if action not in ("archive", "unarchive"):
+            return jsonify({"error": "action must be 'archive' or 'unarchive'"}), 400
+        dpath, err = _kb_domain_path(domain)
+        if err:
+            return err
+        assert dpath is not None  # narrowed by the err check above
+        fpath = _kb_entry_path(dpath, filename)
+        if not fpath or not os.path.isfile(fpath):
+            return jsonify({"error": f"Entry not found: {filename}"}), 404
+        if action == "archive":
+            if filename.startswith("archived_"):
+                return jsonify({"error": "Entry is already archived"}), 400
+            new_name = "archived_" + filename
+        else:
+            if not filename.startswith("archived_"):
+                return jsonify({"error": "Entry is not archived"}), 400
+            new_name = filename[len("archived_"):]
+        new_path = os.path.join(dpath, new_name)
+        if os.path.exists(new_path):
+            return jsonify({"error": f"Target already exists: {new_name}"}), 409
+        os.rename(fpath, new_path)
+        app_logger.info(f"KB {action}: {domain}/{filename} -> {new_name}")
+        return jsonify({"ok": True, "filename": new_name, "action": action})
+    except Exception as e:
+        app_logger.exception(f"KB archive error: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/kb/map", methods=["GET", "POST"])
+def api_kb_map():
+    """Read or manually replace a domain's mental map (_map.md).
+
+    GET returns the raw file text (frontmatter + body) for editing.
+    POST replaces the body, preserving existing frontmatter and
+    refreshing title/type/domain/updated — same semantics as the
+    agent's kb_update_map tool. Body: {domain, project_id, content}.
+    """
+    try:
+        if request.method == "GET":
+            domain = request.args.get("domain", "")
+            dpath, err = _kb_domain_path(domain)
+            if err:
+                return err
+            assert dpath is not None
+            map_path = os.path.join(dpath, "_map.md")
+            if not os.path.isfile(map_path):
+                return jsonify({"raw": "", "exists": False})
+            with open(map_path, "r", encoding="utf-8") as f:
+                return jsonify({"raw": f.read(), "exists": True})
+        data = request.get_json(silent=True) or {}
+        domain = data.get("domain", "")
+        content = data.get("content", "")
+        if not isinstance(content, str):
+            return jsonify({"error": "content must be a string"}), 400
+        dpath, err = _kb_domain_path(domain)
+        if err:
+            return err
+        assert dpath is not None
+        map_path = os.path.join(dpath, "_map.md")
+        fm = {}
+        if os.path.isfile(map_path):
+            try:
+                with open(map_path, "r", encoding="utf-8") as f:
+                    fm, _ = _parse_frontmatter(f.read())
+            except Exception:
+                fm = {}
+        fm["title"] = f"{domain.title()} mental map"
+        fm["type"] = "map"
+        fm["domain"] = domain
+        fm["updated"] = datetime.now().strftime("%Y-%m-%d")
+        lines = ["---"]
+        for key, val in fm.items():
+            if isinstance(val, list):
+                lines.append(f"{key}: [{', '.join(str(v) for v in val)}]")
+            else:
+                lines.append(f"{key}: {val}")
+        lines.append("---")
+        with open(map_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n\n" + content.strip() + "\n")
+        app_logger.info(f"KB mental map manually edited: {domain}")
+        return jsonify({"ok": True})
+    except Exception as e:
+        app_logger.exception(f"KB map error: {e}")
+        return jsonify({"error": str(e)}), 500
+
 @app.route("/api/kb/export", methods=["POST"])
 def api_kb_export():
     """Export the KB to HTML, PDF, Confluence, or RAW markdown.

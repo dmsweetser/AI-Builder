@@ -14,11 +14,22 @@ _KB_WRITE_OR_UPDATE = {"kb_write", "kb_update"}
 
 
 def _find_kb_calls(step_history: List[Dict[str, Any]]) -> dict:
-    """Return a dict with sets of KB tool names that were called, if any."""
+    """Return a dict with sets of KB tool names that were called, if any.
+
+    Only SUCCESSFUL calls count: a failed kb_update_map (bad params,
+    interrupted, etc.) must not unlock task_completed, or knowledge
+    capture can be skipped by emitting a broken call and completing.
+    Entries without a result dict (e.g. llm_call rows) never count.
+    """
     has_update_map = False
     has_write_or_update = False
     for entry in step_history:
         tool_name = entry.get("tool", "")
+        if tool_name not in _KB_UPDATE_MAP and tool_name not in _KB_WRITE_OR_UPDATE:
+            continue
+        result = entry.get("result")
+        if isinstance(result, dict) and not result.get("success", False):
+            continue
         if tool_name in _KB_UPDATE_MAP:
             has_update_map = True
         if tool_name in _KB_WRITE_OR_UPDATE:

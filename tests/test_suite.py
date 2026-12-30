@@ -1177,6 +1177,125 @@ class TestTaskCompletedKBGate(unittest.TestCase):
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
+    def test_failed_kb_update_map_does_not_unlock_gate(self):
+        """A FAILED kb_update_map must not satisfy the KB gate."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            job_id = f"test_failed_kb_{int(time.time()*1000)}_{os.getpid()}"
+            from agent_engine import get_job_state_repo
+            repo = get_job_state_repo()
+            repo.create(job_id=job_id, project_id="", output_dir=tmpdir)
+            repo.append_step(job_id, {
+                "tool": "kb_update_map", "params": {"domain": "test", "content": "map"},
+                "result": {"success": False, "content": "", "error": "boom"},
+            })
+            repo.append_step(job_id, {
+                "tool": "kb_write", "params": {"title": "T"},
+                "result": {"success": True, "content": "OK"},
+            })
+            tool = TaskCompletedTool(tmpdir, job_id=job_id)
+            r = tool.execute({"summary": "Done"})
+            self.assertFalse(r.success)
+            self.assertIn("kb_update_map", r.error.lower())
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+class TestPairedToolCalls(unittest.TestCase):
+    """Regression tests for the e2d22186 run: the model emitted
+    kb_update_map + task_completed in ONE response (fenced, with prose).
+    The engine cut the stream at the first object, dropped the second
+    call, and the KB gate then blocked task_completed forever."""
+
+    def _engine_with_sequence(self, tmpdir, responses):
+        engine = _make_engine(tmpdir, max_steps=10)
+        mock_llm = MagicMock()
+        mock_llm.call.side_effect = [
+            {"content": c, "raw_request": "", "raw_response": ""} for c in responses
+        ]
+        mock_llm.was_runaway = False
+        engine.llm = mock_llm
+        return engine
+
+    def test_paired_kb_update_map_and_task_completed_completes(self):
+        tmpdir = tempfile.mkdtemp()
+        try:
+            engine = self._engine_with_sequence(tmpdir, [
+                # Step 1: paired calls, fenced, with prose — exactly as the
+                # model produced them in the failed run.
+                "Let me update the knowledge map first:\n\n```json\n"
+                + _json_response("kb_update_map", {"domain": "app", "content": "# Map"})
+                + "\n```\n\n---\nNow completing the task:\n\n```json\n"
+                + _json_response("task_completed", {"summary": "All done"})
+                + "\n```",
+                # Step 2: the re-injected task_completed (engine asks the
+                # model to re-emit the dropped second call).
+                _json_response("task_completed", {"summary": "All done"}),
+            ])
+            # kb_update_map: succeed without touching the real KB.
+            _mock_tool_execute(engine, "kb_update_map",
+                lambda p: ToolResult(True, "Map updated"))
+            # kb_write pre-populated so the second gate passes.
+            from agent_engine import get_job_state_repo
+            repo = get_job_state_repo()
+            repo.append_step(engine.job_id, {
+                "tool": "kb_write", "params": {"title": "T"},
+                "result": {"success": True, "content": "OK"},
+            })
+            _mock_tool_execute(engine, "task_completed",
+                lambda p: TaskCompletedTool(tmpdir, job_id=engine.job_id).execute(p))
+            with patch('agent_engine.engine._estimate_tokens', return_value=10):
+                result = engine.run()
+            self.assertEqual(result["status"], "completed")
+            self.assertIn("All done", result.get("summary", ""))
+            tools_run = [s["tool"] for s in engine.step_history if "result" in s]
+            self.assertIn("kb_update_map", tools_run)
+            self.assertIn("task_completed", tools_run)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_rejected_task_completed_executes_exactly_once(self):
+        """A KB-gate rejection must not fall through and re-execute
+        task_completed a second time in the same step."""
+        tmpdir = tempfile.mkdtemp()
+        try:
+            engine = self._engine_with_sequence(tmpdir, [
+                _json_response("task_completed", {"summary": "Done"}),
+                _json_response("list_directory", {"path": "."}),
+            ])
+            calls = []
+            def counting_tc(p):
+                calls.append(p)
+                return TaskCompletedTool(tmpdir, job_id=engine.job_id).execute(p)
+            _mock_tool_execute(engine, "task_completed", counting_tc)
+            with patch('agent_engine.engine._estimate_tokens', return_value=10):
+                engine.run()
+            self.assertEqual(len(calls), 1)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+class TestStreamCutoff(unittest.TestCase):
+    """The streaming early-cutoff must not discard a second tool call
+    emitted in the same response."""
+
+    def test_cutoff_helpers(self):
+        from agent_engine.engine import _should_cutoff_stream, _complete_json_object_end
+        self.assertTrue(_should_cutoff_stream('{"tool": "list_directory", "path": "."}'))
+        self.assertTrue(_should_cutoff_stream(
+            'Let me check:\n```json\n{"tool": "list_directory", "path": "."}\n```'))
+        two = ('{"tool": "kb_update_map", "domain": "app", "content": "x"}\n'
+               '---\nNow completing:\n```json\n'
+               '{"tool": "task_completed", "summary": "done"}\n```')
+        self.assertFalse(_should_cutoff_stream(two))
+        self.assertFalse(_should_cutoff_stream(
+            '{"tool": "kb_update_map", "domain": "app", "content": "x"}\n'
+            '---\nNow completing the task:\n\n```json\n'))
+        self.assertTrue(_should_cutoff_stream('{"tool": "x"} ' + 'blah ' * 200))
+        self.assertFalse(_should_cutoff_stream('thinking... {"tool": "x"'))
+        self.assertEqual(_complete_json_object_end('{"a": 1} trailing'), 8)
+        self.assertEqual(_complete_json_object_end('{"a": {"b": 1}}'), 15)
+
 
 class TestRequestUserInputPause(unittest.TestCase):
     def test_request_user_input_returns_pending_status(self):
@@ -1317,6 +1436,9 @@ class TestEngineLoopEdgeCases(unittest.TestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_no_tool_call_nudge_added(self):
+        # Three consecutive prose-only responses must TERMINATE the run
+        # (error/no_tool_call) instead of nudging forever until max_steps —
+        # the old behavior burned 45 min / 111 steps in a real run.
         tmpdir = tempfile.mkdtemp()
         try:
             mock_llm = MagicMock()
@@ -1325,15 +1447,19 @@ class TestEngineLoopEdgeCases(unittest.TestCase):
                 "raw_request": "", "raw_response": "",
             }
             mock_llm.was_runaway = False
-            engine = _make_engine(tmpdir, max_steps=3)
+            engine = _make_engine(tmpdir, max_steps=10)
             engine.llm = mock_llm
             result = engine.run()
-            self.assertEqual(result["status"], "max_steps_reached")
+            self.assertEqual(result["status"], "error")
+            self.assertEqual(result["error"], "no_tool_call")
             self.assertEqual(result["steps"], 3)
             assistant_msgs = [m for m in engine.messages if m.get("role") == "assistant"]
             self.assertTrue(len(assistant_msgs) > 0)
             # Engine redacts non-JSON responses to prevent LLM confusion
             self.assertIn("[MESSAGE WAS REDACTED]", assistant_msgs[0].get("content", ""))
+            # Second failure escalates to the strict bare-JSON reminder
+            user_msgs = [m.get("content", "") for m in engine.messages if m.get("role") == "user"]
+            self.assertTrue(any("FORMAT FAILURE" in m for m in user_msgs))
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -1980,6 +2106,85 @@ class TestAutoSyntaxCheckFollowup(unittest.TestCase):
         self.assertEqual(msgs[0]['role'], 'assistant')
         self.assertIn('check_syntax', msgs[0]['content'])
         self.assertTrue(msgs[1]['content'].startswith('[TOOL_RESULT]'))
+
+
+class TestKBUserEndpoints(unittest.TestCase):
+    """User-facing KB management: archive/restore entries and manually
+    edit the mental map via /api/kb/archive and /api/kb/map."""
+
+    def setUp(self):
+        import agent_engine.tools.kb_tool as kb
+        self._kb = kb
+        self._orig_base = kb._get_kb_base_path
+        self.tmpdir = tempfile.mkdtemp()
+        kb._get_kb_base_path = lambda: self.tmpdir
+        import app as appmod
+        self.client = appmod.app.test_client()
+        d = os.path.join(self.tmpdir, 'app')
+        os.makedirs(d)
+        with open(os.path.join(d, '_map.md'), 'w') as f:
+            f.write('---\ntitle: App mental map\ntype: map\ndomain: app\n'
+                    'updated: 2026-01-01\n---\n\n# Old map\n')
+        with open(os.path.join(d, '2026-01-01-lesson.md'), 'w') as f:
+            f.write('---\ntitle: Lesson\ntype: lesson\n---\n\nBody.\n')
+
+    def tearDown(self):
+        self._kb._get_kb_base_path = self._orig_base
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _post(self, url, **kw):
+        r = self.client.post(url, json=kw)
+        return r.status_code, r.get_json()
+
+    def test_archive_and_unarchive_round_trip(self):
+        code, data = self._post('/api/kb/archive', domain='app',
+                                project_id='instance',
+                                filename='2026-01-01-lesson.md',
+                                action='archive')
+        self.assertEqual(code, 200)
+        self.assertEqual(data['filename'], 'archived_2026-01-01-lesson.md')
+        self.assertTrue(os.path.isfile(os.path.join(
+            self.tmpdir, 'app', 'archived_2026-01-01-lesson.md')))
+        code, data = self._post('/api/kb/archive', domain='app',
+                                project_id='instance',
+                                filename='archived_2026-01-01-lesson.md',
+                                action='unarchive')
+        self.assertEqual(code, 200)
+        self.assertTrue(os.path.isfile(os.path.join(
+            self.tmpdir, 'app', '2026-01-01-lesson.md')))
+
+    def test_archive_rejects_traversal_and_metadata(self):
+        code, _ = self._post('/api/kb/archive', domain='../etc',
+                             project_id='instance', filename='x.md',
+                             action='archive')
+        self.assertEqual(code, 400)
+        code, _ = self._post('/api/kb/archive', domain='app',
+                             project_id='instance', filename='_map.md',
+                             action='archive')
+        self.assertEqual(code, 404)
+        code, _ = self._post('/api/kb/archive', domain='app',
+                             project_id='instance', filename='../x.md',
+                             action='archive')
+        self.assertEqual(code, 404)
+
+    def test_map_manual_edit_preserves_frontmatter_shape(self):
+        r = self.client.get('/api/kb/map', query_string={'domain': 'app'})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.get_json()['exists'])
+        code, data = self._post('/api/kb/map', domain='app',
+                                project_id='instance',
+                                content='# Hand-edited\n\n## Structure\n- X')
+        self.assertEqual(code, 200)
+        with open(os.path.join(self.tmpdir, 'app', '_map.md')) as f:
+            text = f.read()
+        self.assertIn('type: map', text)
+        self.assertIn('domain: app', text)
+        self.assertIn('# Hand-edited', text)
+        self.assertNotIn('# Old map', text)
+        # The entries endpoint picks up the edited map.
+        r = self.client.post('/api/kb/entries',
+                             json={'domain': 'app', 'project_id': 'instance'})
+        self.assertIn('Hand-edited', r.get_json()['map']['content'])
 
 
 if __name__ == '__main__':

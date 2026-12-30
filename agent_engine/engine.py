@@ -83,6 +83,82 @@ def _has_complete_json_object(text: str) -> bool:
     return False
 
 
+def _complete_json_object_end(text: str) -> Optional[int]:
+    """Return the index just past the FIRST complete top-level JSON object
+    in ``text`` (valid JSON, brace/bracket-depth aware, string-aware), or
+    None if no complete object is present.
+
+    Used by the streaming early-cutoff: the stream may only be cut once a
+    complete object exists and no ``{`` follows it. If a ``{`` appears
+    after the first complete object, the model may be starting a second
+    tool call in the same response, so the stream must keep reading —
+    cutting there silently discards that call.
+    """
+    depth = 0
+    in_string = False
+    escape_next = False
+    start = None
+    for i, ch in enumerate(text):
+        if escape_next:
+            escape_next = False
+            continue
+        if in_string:
+            if ch == '\\':
+                escape_next = True
+            elif ch == '"':
+                in_string = False
+        else:
+            if ch == '"':
+                in_string = True
+            elif ch in '{[':
+                if depth == 0:
+                    start = i
+                depth += 1
+            elif ch in '}]':
+                depth -= 1
+                if depth == 0 and start is not None:
+                    try:
+                        json.loads(text[start:i + 1])
+                        return i + 1
+                    except json.JSONDecodeError:
+                        pass
+                    start = None
+    return None
+
+
+def _should_cutoff_stream(text: str) -> bool:
+    """True when the streaming response may safely be cut off.
+
+    Safe only when a complete JSON object exists and nothing after it can
+    be the start of another tool call (no ``{`` in the tail). A tail of
+    pure prose/fences is tolerated up to a bound, so a model that rambles
+    after its first object is still cut rather than streamed forever.
+    """
+    end = _complete_json_object_end(text)
+    if end is None:
+        return False
+    tail = text[end:]
+    if '{' in tail:
+        # A second tool call has started — keep reading so it is not lost.
+        return False
+    if not tail.strip().strip('`').strip():
+        # Buffer ends with the complete object (plus whitespace/fences):
+        # the model is done — cut immediately, as before.
+        return True
+    # Prose after the first object: give the model a short grace window
+    # (the usual lead-in to a second fenced call) before cutting; once the
+    # prose tail exceeds the bound without a '{', it is rambling, not
+    # starting another call, so cut.
+    return len(tail) > _POST_OBJECT_TAIL_LIMIT
+
+
+# Max chars of prose/fences allowed after the first complete JSON object
+# before the stream is cut. Large enough to cover "---\nNow completing
+# the task:\n\n```json\n" (the usual lead-in to a second call), small
+# enough to stop a model narrating indefinitely after its tool call.
+_POST_OBJECT_TAIL_LIMIT = 400
+
+
 # ---------------------------------------------------------------------------
 # Runaway-token guard: if the LLM produces more than this many chars without
 # emitting a tool-call marker, the response is truncated and the engine will
@@ -360,12 +436,18 @@ class LLMClient:
                                 if response_file and len(content) % 100 == 0:
                                     with open(response_file, 'w', encoding='utf-8') as rf:
                                         rf.write(content)
-                                # Early cutoff: if a complete JSON tool call is present,
-                                # stop reading the stream — the model has finished its
-                                # response and will be stopped by the `stop` parameter.
-                                # Use brace-depth tracking to avoid truncating on nested
-                                # closing braces (e.g., inside edit_file revision content).
-                                if _has_complete_json_object(content):
+                                # Early cutoff: stop reading the stream once a
+                                # complete JSON tool call is present AND no
+                                # further '{' has started after it — the model
+                                # has finished its response. Cutting on the
+                                # FIRST complete object alone silently discards
+                                # a second tool call emitted in the same
+                                # response (e.g. kb_update_map followed by
+                                # task_completed), which then deadlocks the
+                                # KB gate. Use brace-depth tracking to avoid
+                                # truncating on nested closing braces (e.g.,
+                                # inside edit_file revision content).
+                                if _should_cutoff_stream(content):
                                     break
                                 # Runaway guard: watch for the START of a tool call.
                                 # If the model produces more than the threshold without
@@ -1040,6 +1122,12 @@ class AgentEngine:
         # recovery prompt after N consecutive failures of the same type.
         self._consecutive_failures: List[str] = []  # tool_name of last N failures
         self._stuck_threshold = 3  # same tool fails N times in a row
+        # Consecutive responses with no parseable tool call. Escalate the
+        # reminder, then terminate — re-sending the same reminder forever
+        # burned 45 minutes / 111 steps in a real run (80 no_tool_call
+        # failures) without ever recovering.
+        self._consecutive_no_tool_call = 0
+        self._no_tool_call_limit = 3
 
         # --- In-memory job state repository ---
         # The repo is the authoritative source of truth for job status.
@@ -1589,10 +1677,17 @@ class AgentEngine:
                 done, summary = is_done(cleaned)
 
                 # If LLM produced tool calls (with or without task_completed):
-                #   - Take ONLY the first tool call
-                #   - If it's task_completed, CONCLUDE the run immediately
-                #   - Otherwise, continue the loop normally
+                #   - Execute ONLY the first tool call this step (each step
+                #     gets a fresh LLM turn with the result fed back).
+                #   - Any ADDITIONAL calls parsed from the same response are
+                #     NOT discarded: they are re-injected below so they run
+                #     on subsequent steps. Silently dropping them deadlocked
+                #     runs where the model emitted e.g. kb_update_map +
+                #     task_completed together — the KB gate then blocked
+                #     task_completed forever because the capture call never
+                #     executed.
                 if tool_calls:
+                    _extra_tool_calls = tool_calls[1:]
                     tool_calls = [tool_calls[0]]  # Only first tool call
 
                     # --- Format validation: detect non-JSON tool call syntax ---
@@ -1780,7 +1875,26 @@ class AgentEngine:
                                     "Review the result above and take the next appropriate action."
                                 ),
                             })
-                            # Continue the loop — do NOT break
+                            # Re-inject any additional calls from the same
+                            # response (e.g. a kb_update_map emitted after
+                            # task_completed) before continuing.
+                            for _extra_name, _extra_params, _extra_rat in _extra_tool_calls:
+                                _extra_obj = {"tool": _extra_name, **_extra_params}
+                                if _extra_rat:
+                                    _extra_obj["rationale"] = _extra_rat
+                                self.messages.append({
+                                    "role": "user",
+                                    "content": (
+                                        "You also emitted this additional tool call "
+                                        "in the same response. Execute it now — "
+                                        "output ONLY this JSON object, nothing else:\n"
+                                        f"{json.dumps(_extra_obj, indent=2)}"
+                                    ),
+                                })
+                            # Continue the loop — do NOT break, and do NOT
+                            # fall through to the regular-tool path, which
+                            # would execute task_completed a second time.
+                            continue
 
                     # Not task_completed - process as regular tool call
                     # Append cleaned response (may be empty or just text)
@@ -2091,6 +2205,8 @@ class AgentEngine:
                         self._consecutive_failures.append(tool_name)
                     else:
                         self._consecutive_failures.clear()
+                        # A real tool call resets the no_tool_call streak.
+                        self._consecutive_no_tool_call = 0
                     # Auto-follow-up failures (e.g. check_syntax after an
                     # edit) count toward stuck-loop detection too — append
                     # after the primary tracking above, which would
@@ -2123,6 +2239,32 @@ class AgentEngine:
                         # Reset the counter so we don't spam recovery prompts
                         self._consecutive_failures.clear()
 
+                    # Re-inject any additional tool calls parsed from the
+                    # same response (see the note at the top of the
+                    # `if tool_calls:` block). They must run on subsequent
+                    # steps, in order, before the model moves on — dropping
+                    # them silently deadlocked KB-gated completions.
+                    if _extra_tool_calls:
+                        self.logger.info(
+                            f"  Re-injecting {len(_extra_tool_calls)} additional "
+                            f"tool call(s) from the same response: "
+                            f"{[c[0] for c in _extra_tool_calls]}"
+                        )
+                        for _extra_name, _extra_params, _extra_rat in _extra_tool_calls:
+                            _extra_obj = {"tool": _extra_name, **_extra_params}
+                            if _extra_rat:
+                                _extra_obj["rationale"] = _extra_rat
+                            self.messages.append({
+                                "role": "user",
+                                "content": (
+                                    "You emitted an additional tool call in your "
+                                    "previous response, but only the first call "
+                                    "was executed. Execute this pending call now "
+                                    "— output ONLY this JSON object, nothing else:\n"
+                                    f"{json.dumps(_extra_obj, indent=2)}"
+                                ),
+                            })
+
                     # Continue to next step
                     continue
 
@@ -2144,7 +2286,30 @@ class AgentEngine:
                     f"No tool calls in response (step {self.step_count}). "
                     f"Response preview: {response}"
                 )
-
+                self._consecutive_no_tool_call += 1
+                if self._consecutive_no_tool_call >= self._no_tool_call_limit:
+                    # Escalation exhausted: the model has ignored repeated
+                    # format reminders. Terminate with a clear status rather
+                    # than looping until max_steps (a real run did this 80
+                    # times over 45 minutes and never recovered).
+                    self.logger.error(
+                        f"Terminating: {self._consecutive_no_tool_call} consecutive "
+                        f"responses without a tool call (limit {self._no_tool_call_limit})."
+                    )
+                    self._update_status(
+                        "error",
+                        error=(
+                            f"LLM produced {self._consecutive_no_tool_call} consecutive "
+                            "responses without a valid tool call."
+                        ),
+                    )
+                    return {
+                        "status": "error",
+                        "error": "no_tool_call",
+                        "steps": self.step_count,
+                        "step_history": self.step_history,
+                    }
+                _strict = self._consecutive_no_tool_call >= 2
                 if self.llm.was_runaway:
                     self.logger.info(
                         f"Runaway truncation detected (response >= {_RUNAWAY_CHAR_THRESHOLD} chars). "
@@ -2174,21 +2339,42 @@ class AgentEngine:
                         "role": "assistant",
                         "content": "[MESSAGE WAS REDACTED]",
                     })
-                    # Format reminder — tell the LLM how to call tools
-                    self.messages.append({
-                        "role": "user",
-                        "content": (
-                            "Your response did not include a tool call. "
-                            "To take an action, you MUST output a tool call using this exact JSON format:\n"
-                            '{{\n'
-                            '  "tool": "<tool_name>",\n'
-                            '  "<param_key>": "<param_value>",\n'
-                            '  "rationale": "optional explanation"\n'
-                            '}}\n'
-                            "All parameters go at the top level \u2014 no \"params\" wrapper. "
-                            "Please use a tool call to continue."
-                        ),
-                    })
+                    # Format reminder — tell the LLM how to call tools.
+                    # On the second consecutive failure, tighten it: the
+                    # model is clearly wrapping calls in prose/fences, so
+                    # demand a bare JSON object and nothing else.
+                    if _strict:
+                        self.messages.append({
+                            "role": "user",
+                            "content": (
+                                "⚠ FORMAT FAILURE (2nd consecutive): your last response "
+                                "again contained no executable tool call. Prose, "
+                                "markdown fences (```json), and 'Next step:' narration "
+                                "are NOT tool calls and are discarded. Your ENTIRE next "
+                                "response must be exactly ONE bare JSON object — no "
+                                "leading text, no trailing text, no code fences:\n"
+                                '{{"tool": "<tool_name>", "<param_key>": "<param_value>", '
+                                '"rationale": "optional"}}\n'
+                                "All parameters go at the top level — no \"params\" "
+                                "wrapper. One tool call per response."
+                            ),
+                        })
+                    else:
+                        # Format reminder — tell the LLM how to call tools
+                        self.messages.append({
+                            "role": "user",
+                            "content": (
+                                "Your response did not include a tool call. "
+                                "To take an action, you MUST output a tool call using this exact JSON format:\n"
+                                '{{\\n'
+                                '  "tool": "<tool_name>",\\n'
+                                '  "<param_key>": "<param_value>",\\n'
+                                '  "rationale": "optional explanation"\\n'
+                                '}}\\n'
+                                "All parameters go at the top level — no \"params\" wrapper. "
+                                "Please use a tool call to continue."
+                            ),
+                        })
                 self.step_history.append({
                     "step": self.step_count,
                     "tool": "llm_response",
