@@ -743,8 +743,9 @@ WORKFLOW:
 2. UNDERSTAND: Use read_file to inspect relevant code. Use kb_query to search for any relevant existing knowledge.
 3. PLAN: Decide what changes are needed. For large codebases, focus on specific files.
 4. MODIFY: Use write_file (new files), edit_file (targeted changes), or delete_file.
-5. ITERATE: Fix any errors until done.
-6. COMPLETE: When all work is done, use the task_completed tool to signal completion.
+5. VERIFY: After every edit_file or write_file the engine automatically runs check_syntax and re-reads the file for you — you will see the check_syntax result as a normal tool step. Fix any syntax errors it reports before continuing.
+6. ITERATE: Fix any errors until done.
+7. COMPLETE: When all work is done, use the task_completed tool to signal completion.
 
 COMPLETION:
 - The ONLY way to conclude a run is to use the task_completed tool.
@@ -1963,28 +1964,9 @@ class AgentEngine:
                             "question": question,
                         }
 
-                    # --- Deterministic auto-follow-up ---
-                    # Rather than relying on the system prompt, the engine
-                    # automatically runs verification after file-modifying
-                    # tools.  This replaces:
-                    #   • "re-read file after edit_file"
-                    #   • "call check_syntax after edit"
-                    #   • "verify edit_file result"
-                    #   • "re-read file on edit_file failure"
-                    #   • "re-read file on write_file failure"
-                    #   • "verify delete_file result"
-                    #   • "re-read file on delete_file failure"
-                    auto_msgs = auto_followup.build_auto_followup_messages(
-                        tool_name, params, result, self.root_dir,
-                    )
-                    for msg in auto_msgs:
-                        self.messages.append(msg)
-                        # Track auto-follow-up failures for stuck-loop detection
-                        if "⚠" in msg.get("content", ""):
-                            was_failure = True
-                            self._consecutive_failures.append("auto_verify")
-
-                    # Feed tool result back to LLM
+                    # Feed the primary tool result back to the LLM first,
+                    # so deterministic follow-ups appear AFTER it in the
+                    # conversation — exactly like a normal tool step.
                     self.logger.info(
                         f"  Fed tool result for '{tool_name}' back to LLM "
                         f"(msg length: {len(json.dumps(self.messages))} chars)"
@@ -2011,6 +1993,50 @@ class AgentEngine:
                         "role": "user",
                         "content": f"[TOOL_RESULT]\n{json.dumps(step_entry['result'], indent=2)}\n[TOOL_RESULT]",
                     })
+
+                    # --- Deterministic auto-follow-up ---
+                    # Rather than relying on the system prompt, the engine
+                    # automatically runs verification after file-modifying
+                    # tools.  This replaces:
+                    #   • "re-read file after edit_file"
+                    #   • "call check_syntax after edit"
+                    #   • "verify edit_file result"
+                    #   • "re-read file on edit_file failure"
+                    #   • "re-read file on write_file failure"
+                    #   • "verify delete_file result"
+                    #   • "re-read file on delete_file failure"
+                    # The automatic check_syntax is injected as a normal
+                    # tool step: an assistant request followed by its
+                    # [TOOL_RESULT], recorded in step history and streamed
+                    # to the UI like any other tool call.
+                    followup_failed = False
+                    try:
+                        enabled_tools = set(self.tools.get_enabled_tools())
+                    except Exception:
+                        enabled_tools = None
+                    for followup in auto_followup.run_auto_followups(
+                        tool_name, params, result, self.root_dir,
+                        step=self.step_count, enabled_tools=enabled_tools,
+                    ):
+                        self.messages.extend(followup.messages)
+                        if followup.was_failure:
+                            followup_failed = True
+                        if followup.step_entry is not None:
+                            self.step_history.append(followup.step_entry)
+                            self._job_state_repo.append_step(self.job_id, followup.step_entry)
+                            self._persist_step(self.step_count, followup.step_entry)
+                            if self._step_callback:
+                                try:
+                                    self._step_callback({
+                                        "type": "step",
+                                        "step": self.step_count,
+                                        "tool": followup.step_entry["tool"],
+                                        "params": followup.step_entry["params"],
+                                        "result": followup.step_entry["result"],
+                                        "auto": True,
+                                    })
+                                except Exception:
+                                    pass
 
                     # If the tool failed, re-send the system prompt prefixed with
                     # "REMINDER: " as a user message so the LLM sees its own
@@ -2063,6 +2089,12 @@ class AgentEngine:
                         self._consecutive_failures.append(tool_name)
                     else:
                         self._consecutive_failures.clear()
+                    # Auto-follow-up failures (e.g. check_syntax after an
+                    # edit) count toward stuck-loop detection too — append
+                    # after the primary tracking above, which would
+                    # otherwise clear them on a successful primary tool.
+                    if followup_failed:
+                        self._consecutive_failures.append("auto_verify")
 
                     if len(self._consecutive_failures) >= self._stuck_threshold:
                         failed_tool = self._consecutive_failures[-1]

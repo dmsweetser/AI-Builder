@@ -1661,5 +1661,233 @@ class TestToolStartShowsDetails(unittest.TestCase):
         self.assertIn('setInterval', content)
 
 
+# ====================================================================
+# 25. Expanded check_syntax coverage (offline)
+# ====================================================================
+
+def _binary_available(cmd):
+    try:
+        return subprocess.run(['which', cmd], capture_output=True, timeout=5).returncode == 0
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return False
+
+
+class TestCheckSyntaxExpanded(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.tool = CheckSyntaxTool(self.tmpdir)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _write(self, name, content):
+        path = os.path.join(self.tmpdir, name)
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(path, 'w') as f:
+            f.write(content)
+        return name
+
+    def _check(self, name, content, expect_ok):
+        r = self.tool.execute({'path': self._write(name, content)})
+        if expect_ok:
+            self.assertTrue(r.success, f"{name} should pass: {r.error}")
+        else:
+            self.assertFalse(r.success, f"{name} should fail but passed")
+        return r
+
+    def test_yaml_valid_and_invalid(self):
+        self._check('ok.yaml', 'name: test\ncount: 3\nnested:\n  key: value\n', True)
+        self._check('bad.yaml', 'name: test\n\tbad: tab\n', False)
+
+    def test_toml_valid_and_invalid(self):
+        self._check('ok.toml', '[tool]\nname = "x"\nnums = [1, 2]\n', True)
+        self._check('bad.toml', '[tool\nname = "x"\n', False)
+
+    def test_ini_valid_and_invalid(self):
+        self._check('ok.ini', '[server]\nhost = localhost\nport = 8080\n', True)
+        self._check('bad.ini', '[server\nhost = localhost\n', False)
+
+    def test_jsonc_comments_and_trailing_comma(self):
+        self._check('ok.jsonc', '{\n  // comment\n  "a": 1,\n  /* block */ "b": 2\n}\n', True)
+        self._check('bad.jsonc', '{"a": 1,}\n', False)
+
+    def test_csv_consistent_and_ragged(self):
+        self._check('ok.csv', 'a,b,c\n1,2,3\n4,5,6\n', True)
+        self._check('bad.csv', 'a,b,c\n1,2\n', False)
+
+    def test_env_valid_and_invalid(self):
+        self._check('ok.env', 'FOO=bar\n# comment\nEMPTY=\n', True)
+        self._check('bad.env', 'not a key value line\n', False)
+
+    def test_sql_ddl_then_dml_and_bad_keyword(self):
+        self._check('ok.sql',
+                    'CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT);\n'
+                    "INSERT INTO t VALUES (1, 'x');\n"
+                    'SELECT * FROM t WHERE id = 1;\n', True)
+        self._check('bad.sql', 'SELEC * FORM t;\n', False)
+
+    def test_markdown_fences(self):
+        self._check('ok.md', '# Title\n\n```python\nprint(1)\n```\n\n[link](http://x)\n', True)
+        self._check('bad.md', '# Title\n\n```python\nprint(1)\n', False)
+
+    def test_html_unclosed_tag_regression(self):
+        # The old regex-based check flagged every non-void tag as unclosed.
+        self._check('ok.html',
+                    '<html><head><title>T</title></head><body><p>hi</p><br></body></html>\n', True)
+        self._check('bad.html', '<html><body><p>hi</body></html>\n', False)
+
+    def test_css_unbalanced_braces(self):
+        self._check('ok.css', 'body { color: red; }\n@media (min-width: 100px) { p { margin: 0; } }\n', True)
+        self._check('bad.css', 'body { color: red;\n', False)
+
+    @unittest.skipIf(not _binary_available('ruby'), 'ruby not available')
+    def test_ruby_valid_and_invalid(self):
+        self._check('ok.rb', "def hi\n  puts 'hi'\nend\n", True)
+        self._check('bad.rb', "def hi\n  puts 'hi'\n", False)
+
+    @unittest.skipIf(not _binary_available('perl'), 'perl not available')
+    def test_perl_valid_and_invalid(self):
+        self._check('ok.pl', 'print "hi\\n";\n', True)
+        self._check('bad.pl', 'print "hi\n', False)
+
+    def test_structural_fallback_go_rust_tf(self):
+        self._check('ok.go', 'package main\nfunc main() { println("hi") }\n', True)
+        self._check('bad.go', 'package main\nfunc main() { println("hi")\n', False)
+        self._check('ok.rs', 'fn main() { println!("hi"); }\n', True)
+        self._check('bad.rs', 'fn main() { println!("hi");\n', False)
+        self._check('ok.tf', 'resource "aws_instance" "web" {\n  ami = "ami-123"\n}\n', True)
+        self._check('bad.tf', 'resource "aws_instance" "web" {\n  ami = "ami-123"\n', False)
+
+    @unittest.skipIf(not _binary_available('node'), 'node not available')
+    def test_typescript_type_annotations(self):
+        self._check('ok.ts',
+                    'const x: number = 1;\nfunction f(a: string): void { console.log(a); }\n', True)
+        self._check('bad.ts', 'const x: number = ;\n', False)
+
+    def test_dockerfile_and_makefile(self):
+        self._check('sub/Dockerfile',
+                    'FROM python:3.12\nRUN pip install -r requirements.txt\nCMD ["python", "app.py"]\n', True)
+        self._check('sub2/Dockerfile', 'FROM python:3.12\nFROBNICATE the thing\n', False)
+        self._check('Makefile', 'all: build\n\nbuild:\n\tpython -m build\n', True)
+
+    def test_ical_and_bibtex(self):
+        self._check('ok.ics',
+                    'BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nDTSTART:20260101T120000Z\n'
+                    'END:VEVENT\nEND:VCALENDAR\n', True)
+        self._check('bad.ics', 'BEGIN:VCALENDAR\nBEGIN:VEVENT\nEND:VCALENDAR\n', False)
+        self._check('ok.bib', '@article{key,\n  title = {Hello},\n  year = {2026}\n}\n', True)
+        self._check('bad.bib', '@article{key,\n  title = {Hello}\n', False)
+
+    def test_is_supported_predicate(self):
+        self.assertTrue(CheckSyntaxTool.is_supported('a.py'))
+        self.assertTrue(CheckSyntaxTool.is_supported('config.yaml'))
+        self.assertTrue(CheckSyntaxTool.is_supported('Dockerfile'))
+        self.assertTrue(CheckSyntaxTool.is_supported('docker/Dockerfile.dev'))
+        self.assertTrue(CheckSyntaxTool.is_supported('Makefile'))
+        self.assertFalse(CheckSyntaxTool.is_supported('notes.txt'))
+        self.assertFalse(CheckSyntaxTool.is_supported('image.png'))
+
+
+# ====================================================================
+# 26. Auto check_syntax after edit_file / write_file
+# ====================================================================
+
+class TestAutoSyntaxCheckFollowup(unittest.TestCase):
+    def setUp(self):
+        from agent_engine import auto_followup
+        self.auto_followup = auto_followup
+        self.tmpdir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _write(self, name, content):
+        with open(os.path.join(self.tmpdir, name), 'w') as f:
+            f.write(content)
+
+    def test_successful_edit_injects_check_syntax_tool_step(self):
+        self._write('a.py', 'def f():\n    return 1\n')
+        result = EditFileTool(self.tmpdir).execute(
+            {'path': 'a.py', 'line_start': 2, 'line_end': 2, 'content': '    return 2\n'})
+        self.assertTrue(result.success)
+        followups = self.auto_followup.run_auto_followups(
+            'edit_file', {'path': 'a.py'}, result, self.tmpdir, step=3)
+        syntax = [fu for fu in followups if fu.step_entry is not None]
+        self.assertEqual(len(syntax), 1)
+        fu = syntax[0]
+        self.assertIsNotNone(fu.step_entry)
+        assert fu.step_entry is not None  # for type checkers
+        self.assertEqual(fu.step_entry['tool'], 'check_syntax')
+        self.assertTrue(fu.step_entry['auto'])
+        self.assertEqual(fu.step_entry['step'], 3)
+        self.assertTrue(fu.step_entry['result']['success'])
+        self.assertFalse(fu.was_failure)
+        # Looks like a normal tool step: assistant request + [TOOL_RESULT]
+        self.assertEqual(fu.messages[0]['role'], 'assistant')
+        call = json.loads(fu.messages[0]['content'])
+        self.assertEqual(call['tool'], 'check_syntax')
+        self.assertEqual(call['path'], 'a.py')
+        self.assertEqual(fu.messages[1]['role'], 'user')
+        self.assertTrue(fu.messages[1]['content'].startswith('[TOOL_RESULT]'))
+        self.assertIn('"success": true', fu.messages[1]['content'])
+
+    def test_syntax_error_after_edit_is_reported_as_failed_step(self):
+        self._write('a.py', 'def f():\n    return 1\n')
+        result = EditFileTool(self.tmpdir).execute(
+            {'path': 'a.py', 'line_start': 2, 'line_end': 2, 'content': '    return 2 +\n'})
+        self.assertTrue(result.success)
+        followups = self.auto_followup.run_auto_followups(
+            'edit_file', {'path': 'a.py'}, result, self.tmpdir, step=4)
+        syntax = [fu for fu in followups if fu.step_entry is not None]
+        self.assertEqual(len(syntax), 1)
+        self.assertIsNotNone(syntax[0].step_entry)
+        assert syntax[0].step_entry is not None  # for type checkers
+        self.assertFalse(syntax[0].step_entry['result']['success'])
+        self.assertTrue(syntax[0].was_failure)
+        self.assertIn('SyntaxError', syntax[0].step_entry['result']['content'])
+
+    def test_unsupported_extension_gets_no_syntax_step(self):
+        self._write('notes.txt', 'hello\n')
+        result = WriteFileTool(self.tmpdir).execute(
+            {'path': 'notes.txt', 'content': 'hello world\n'})
+        self.assertTrue(result.success)
+        followups = self.auto_followup.run_auto_followups(
+            'write_file', {'path': 'notes.txt'}, result, self.tmpdir, step=5)
+        self.assertTrue(all(fu.step_entry is None for fu in followups))
+
+    def test_disabled_check_syntax_gets_no_syntax_step(self):
+        self._write('b.py', 'x = 1\n')
+        result = WriteFileTool(self.tmpdir).execute(
+            {'path': 'b.py', 'content': 'x = 2\n'})
+        self.assertTrue(result.success)
+        followups = self.auto_followup.run_auto_followups(
+            'write_file', {'path': 'b.py'}, result, self.tmpdir, step=6,
+            enabled_tools={'edit_file', 'write_file'})
+        self.assertTrue(all(fu.step_entry is None for fu in followups))
+
+    def test_failed_edit_still_rereads_file(self):
+        self._write('b.py', 'x = 1\n')
+        result = EditFileTool(self.tmpdir).execute(
+            {'path': 'b.py', 'line_start': 99, 'line_end': 99, 'content': 'x = 3\n'})
+        self.assertFalse(result.success)
+        followups = self.auto_followup.run_auto_followups(
+            'edit_file', {'path': 'b.py'}, result, self.tmpdir, step=7)
+        self.assertTrue(followups)
+        self.assertTrue(followups[0].was_failure)
+        self.assertIn('FAILED', followups[0].messages[0]['content'])
+
+    def test_legacy_message_helper_still_works(self):
+        self._write('c.py', 'x = 1\n')
+        result = WriteFileTool(self.tmpdir).execute(
+            {'path': 'c.py', 'content': 'x = 2\n'})
+        msgs = self.auto_followup.build_auto_followup_messages(
+            'write_file', {'path': 'c.py'}, result, self.tmpdir)
+        self.assertEqual(msgs[0]['role'], 'assistant')
+        self.assertIn('check_syntax', msgs[0]['content'])
+        self.assertTrue(msgs[1]['content'].startswith('[TOOL_RESULT]'))
+
+
 if __name__ == '__main__':
     unittest.main()

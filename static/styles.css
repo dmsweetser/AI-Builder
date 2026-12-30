@@ -137,18 +137,18 @@ body {
     text-align: center;
 }
 
-#moose {
+#snail {
     font-size: 8px;
-    line-height: 1.2;
-    color: var(--mc-diamond);
+    line-height: 1.15;
+    color: #e8a04c;
     text-shadow: 1px 1px 0 #000;
     margin-bottom: 8px;
     padding: 8px 0;
     letter-spacing: 1px;
     text-align: center;
-    animation: moose-pulse 4s infinite ease-in-out;
+    animation: snail-crawl 5s infinite ease-in-out;
     white-space: pre;
-    font-family: 'Press Start 2P', monospace;
+    font-family: 'Courier New', monospace;
     tab-size: 4;
     -moz-tab-size: 4;
     display: inline-block;
@@ -156,9 +156,9 @@ body {
     overflow: hidden;
 }
 
-@keyframes moose-pulse {
-    0%, 100% { transform: scale(1); }
-    50% { transform: scale(1.02); }
+@keyframes snail-crawl {
+    0%, 100% { transform: translateX(0) scale(1); }
+    50% { transform: translateX(2px) scale(1.02); }
 }
 
 /* === Main Content === */
