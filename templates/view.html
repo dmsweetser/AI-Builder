@@ -246,16 +246,29 @@
             return null;
         }
 
-        // Format raw step content for display
+        // Format raw step content for display.
+        // Escape FIRST, then apply markdown transforms on the escaped
+        // text: user/model-supplied HTML must render as literal text,
+        // never as live markup. Fenced code blocks are extracted raw
+        // first so their content is escaped exactly once.
+        function escapeHtml(str) {
+            if (!str) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
         function formatStepContent(content) {
             if (!content) return '';
-            var formatted = content;
+            var formatted = String(content);
             var codeBlocks = [];
             formatted = formatted.replace(/```([\s\S]*?)```/g, function (match, code) {
                 var uniqueId = 'code-' + Math.random().toString(36).substr(2, 9);
                 codeBlocks.push({ id: uniqueId, content: code.trim() });
                 return '%%CODEBLOCK_' + uniqueId + '%%';
             });
+            formatted = escapeHtml(formatted);
             formatted = formatted.replace(/`([^`]+)`/g, '<code>$1</code>');
             formatted = formatted.replace(/^### (.+)$/gm, '<strong style="font-size:11px;">$1</strong>');
             formatted = formatted.replace(/^## (.+)$/gm, '<strong style="font-size:12px;">$1</strong>');
@@ -268,7 +281,7 @@
             formatted = formatted.replace(/\n\n/g, '<br><br>');
             formatted = formatted.replace(/\n/g, '<br>');
             codeBlocks.forEach(function (block) {
-                var escaped = block.content.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                var escaped = escapeHtml(block.content);
                 formatted = formatted.replace('%%CODEBLOCK_' + block.id + '%%',
                     '<pre style="background:var(--mc-bg);padding:8px;border:1px solid var(--mc-border);font-size:9px;max-height:200px;overflow:auto;margin:4px 0;white-space:pre-wrap;">' + escaped + '</pre>');
             });
@@ -358,7 +371,7 @@
                 const toolName = step.params ? (step.params.name || 'unknown') : 'unknown';
                 const summary = step.result ? (step.result.summary || 'Tool proposed for approval') : '';
                 const content = step.result ? (step.result.content || '') : '';
-                resultDiv.innerHTML = '<strong>Tool:</strong> ' + toolName + '<br><strong>Status:</strong> ' + summary + '<br><br><pre style="font-size:8px;max-height:150px;overflow:auto;background:var(--mc-bg);padding:6px;border:1px solid var(--mc-border);margin:4px 0;white-space:pre-wrap;">' + content.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</pre>';
+                resultDiv.innerHTML = '<strong>Tool:</strong> ' + escapeHtml(toolName) + '<br><strong>Status:</strong> ' + escapeHtml(summary) + '<br><br><pre style="font-size:8px;max-height:150px;overflow:auto;background:var(--mc-bg);padding:6px;border:1px solid var(--mc-border);margin:4px 0;white-space:pre-wrap;">' + escapeHtml(content) + '</pre>';
                 entry.appendChild(resultDiv);
                 // Add approve/reject buttons if project output dir is known
                 if (_viewOutputDir) {
@@ -371,7 +384,7 @@
                     approveBtn.textContent = '✓ APPROVE';
                     approveBtn.onclick = function() {
                         approvePendingTool(toolName, _viewOutputDir, function() {
-                            entry.innerHTML = '<div class="step-tool" style="color:var(--mc-emerald);">✓ Tool "' + toolName + '" approved</div>';
+                            entry.innerHTML = '<div class="step-tool" style="color:var(--mc-emerald);">✓ Tool "' + escapeHtml(toolName) + '" approved</div>';
                         });
                     };
                     const rejectBtn = document.createElement('button');
@@ -380,7 +393,7 @@
                     rejectBtn.textContent = '✗ REJECT';
                     rejectBtn.onclick = function() {
                         rejectPendingTool(toolName, _viewOutputDir, function() {
-                            entry.innerHTML = '<div class="step-tool" style="color:var(--mc-nether);">✗ Tool "' + toolName + '" rejected</div>';
+                            entry.innerHTML = '<div class="step-tool" style="color:var(--mc-nether);">✗ Tool "' + escapeHtml(toolName) + '" rejected</div>';
                         });
                     };
                     actionsDiv.appendChild(approveBtn);

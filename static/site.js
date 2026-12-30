@@ -858,13 +858,17 @@ function getChatMessageText(msgElement) {
 
 function markdownToHtml(md) {
     if (!md) return '';
-    var html = md;
+    // Extract fenced code blocks FIRST (raw), then escape the remaining
+    // text before any markdown transform. The transforms only insert
+    // tags we generate; user-supplied HTML is shown as literal text.
+    var html = String(md);
     var codeBlocks = [];
     html = html.replace(/```([\s\S]*?)```/g, function(match, code) {
         var uniqueId = 'code-block-' + Math.random().toString(36).substr(2, 9);
         codeBlocks.push({ id: uniqueId, content: code.trim() });
         return '%%CODEBLOCK_' + uniqueId + '%%';
     });
+    html = escapeHtml(html);
     html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
     html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
     html = html.replace(/\b\*(.+?)\*\b/g, '<em>$1</em>');
@@ -872,7 +876,7 @@ function markdownToHtml(md) {
     html = html.replace(/\n\n/g, '<br><br>');
     html = html.replace(/\n/g, '<br>');
     codeBlocks.forEach(function(block) {
-        var escaped = block.content.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        var escaped = escapeHtml(block.content);
         var btnStyle = 'position:absolute;bottom:4px;right:4px;background:var(--wood);border:1px solid #000;padding:3px 8px;cursor:pointer;font-size:8px;color:#fff;z-index:10;border-radius:3px;font-family:\'Press Start 2P\',monospace;';
         html = html.replace('%%CODEBLOCK_' + block.id + '%%',
             '<div class="code-block-wrapper" data-code-id="' + block.id + '" style="position:relative;margin:4px 0;"><button class="pre-copy-btn" style="' + btnStyle + '">COPY</button><pre style="background:#111;padding:8px;border-radius:4px;overflow-x:auto;margin:0;"><code id="' + block.id + '" style="white-space:pre-wrap;">' + escaped + '</code></pre></div>');
