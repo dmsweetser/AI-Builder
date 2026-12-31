@@ -3,6 +3,7 @@
 import os
 import re
 import json
+import hashlib
 import logging
 import time
 import uuid
@@ -161,10 +162,14 @@ _POST_OBJECT_TAIL_LIMIT = 400
 
 # ---------------------------------------------------------------------------
 # Runaway-token guard: if the LLM produces more than this many chars without
-# emitting a tool-call marker, the response is truncated and the engine will
-# retry on the next loop iteration (the format reminder will be re-sent).
+# emitting a *complete* JSON object, the response is truncated and the engine
+# will retry on the next loop iteration (the format reminder will be
+# re-sent). The check is on complete-object presence, NOT on the mere
+# presence of '{': a model that writes a 35K-char essay and only then starts
+# a tool call must still be cut, otherwise the guard never fires and the
+# whole essay is fed back as history.
 # ---------------------------------------------------------------------------
-_RUNAWAY_CHAR_THRESHOLD = 500
+_RUNAWAY_CHAR_THRESHOLD = 10000
 
 
 # ---------------------------------------------------------------------------
@@ -349,6 +354,10 @@ class LLMClient:
 
         data = json.dumps(payload).encode('utf-8')
 
+        # Per-call flag: reset here so a runaway from a previous step does
+        # not make every later no_tool_call look like a truncation.
+        self.was_runaway = False
+
         content = ""
         reasoning = ""
         call_start = time.time()
@@ -449,15 +458,20 @@ class LLMClient:
                                 # inside edit_file revision content).
                                 if _should_cutoff_stream(content):
                                     break
-                                # Runaway guard: watch for the START of a tool call.
-                                # If the model produces more than the threshold without
-                                # emitting a JSON object, truncate so the engine retries
-                                # on the next iteration (the format reminder will be
-                                # re-sent).
-                                if _RUNAWAY_CHAR_THRESHOLD > 0 and '{' not in content and len(content) > _RUNAWAY_CHAR_THRESHOLD:
+                                # Runaway guard: cut when the buffer exceeds
+                                # the threshold with no COMPLETE JSON object
+                                # yet. Checking only for '{' let prose-first
+                                # responses (essay, then a tool call) stream
+                                # to 35K+ chars before failing no_tool_call.
+                                # A complete object means the model is
+                                # mid-tool-call (e.g. a large edit_file
+                                # payload) — never cut those; the
+                                # post-object tail limit handles rambling
+                                # after the first object.
+                                if _RUNAWAY_CHAR_THRESHOLD > 0 and len(content) > _RUNAWAY_CHAR_THRESHOLD and _complete_json_object_end(content) is None:
                                     logging.warning(
                                             f"Runaway response truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
-                                            f"with no tool call start (step {step}). "
+                                            f"with no complete tool call yet (step {step}). "
                                             f"Response length: {len(content)} chars."
                                         )
                                     self.was_runaway = True
@@ -1096,6 +1110,21 @@ class AgentEngine:
         self.max_steps = EngineConfig.get_max_steps()
         self.step_history: List[Dict[str, Any]] = []
 
+        # --- Failure-loop tracking (nudges, never terminates) ---
+        # Consecutive no_tool_call responses: the format reminder escalates
+        # in specificity as this grows; reset on any successful tool call.
+        self._consecutive_no_tool_call = 0
+        # (tool, params-signature) -> consecutive failure count. When the
+        # same call fails twice in a row, the model is told to re-read and
+        # change approach instead of re-issuing the identical call.
+        self._failure_signatures: Dict[str, int] = {}
+        # Completion-gate state: the last successful file edit and whether
+        # a check_syntax has run since it. task_completed is blocked while
+        # an edit is unverified or a tool failure is unresolved.
+        self._last_edit_step = 0
+        self._last_syntax_check_step = 0
+        self._unresolved_failure = False
+
         # Callback for real-time event streaming (called from worker thread)
         self._step_callback = step_callback
 
@@ -1700,7 +1729,7 @@ class AgentEngine:
                             "tool": "llm_response",
                             "params": {},
                             "result": {
-                                "content": response[:500],
+                                "content": response[:_RUNAWAY_CHAR_THRESHOLD],
                                 "success": False,
                                 "error": "malformed_tool_call_syntax",
                             },
@@ -1779,6 +1808,62 @@ class AgentEngine:
 
                     # Check if the first tool call is task_completed - this CONCLUDES the run
                     if tool_calls[0][0] == "task_completed":
+                        # --- Completion gate: refuse to conclude while work
+                        # is unverified. A successful edit with no
+                        # check_syntax since it, or an unresolved tool
+                        # failure, means the run is not actually done —
+                        # the model must verify first. This is a nudge
+                        # (the call is rejected and the loop continues),
+                        # not a termination.
+                        _gate_reason = ""
+                        if self._last_edit_step > self._last_syntax_check_step:
+                            _gate_reason = (
+                                f"the last file edit (step {self._last_edit_step}) "
+                                "has not been verified with check_syntax yet"
+                            )
+                        elif self._unresolved_failure:
+                            _gate_reason = (
+                                "a tool call failed and has not been resolved "
+                                "(no successful check_syntax or tool call since)"
+                            )
+                        if _gate_reason:
+                            self.logger.info(
+                                f"task_completed blocked by completion gate: {_gate_reason}"
+                            )
+                            self.messages.append({
+                                "role": "user",
+                                "content": (
+                                    "⚠ task_completed rejected: "
+                                    f"{_gate_reason}. "
+                                    "Run check_syntax on the edited file(s) "
+                                    "(or fix the failing call) and then call "
+                                    "task_completed again."
+                                ),
+                            })
+                            self.step_history.append({
+                                "step": self.step_count,
+                                "tool": "task_completed",
+                                "params": tool_calls[0][1],
+                                "result": {
+                                    "success": False,
+                                    "content": "",
+                                    "error": f"Completion gate: {_gate_reason}",
+                                },
+                                "timestamp": time.time(),
+                            })
+                            self._persist_step(self.step_count, self.step_history[-1])
+                            if self._step_callback:
+                                try:
+                                    self._step_callback({
+                                        "type": "step",
+                                        "step": self.step_count,
+                                        "tool": "task_completed",
+                                        "params": tool_calls[0][1],
+                                        "result": self.step_history[-1]["result"],
+                                    })
+                                except Exception:
+                                    pass
+                            continue
                         # Extract summary from params
                         task_summary = tool_calls[0][1].get("summary", "Task completed.")
                         rationale = tool_calls[0][2]
@@ -2074,6 +2159,52 @@ class AgentEngine:
                         f"  Fed tool result for '{tool_name}' back to LLM "
                         f"(msg length: {len(json.dumps(self.messages))} chars)"
                     )
+
+                    # --- Failure-loop + completion-gate bookkeeping ---
+                    _res = step_entry.get("result", {})
+                    if _res.get("success", False):
+                        # Any successful tool call breaks a no_tool_call streak
+                        # and resolves a pending failure flag.
+                        self._consecutive_no_tool_call = 0
+                        self._failure_signatures.clear()
+                        self._unresolved_failure = False
+                        if tool_name in ("edit_file", "write_file"):
+                            self._last_edit_step = self.step_count
+                        elif tool_name == "check_syntax":
+                            self._last_syntax_check_step = self.step_count
+                    else:
+                        self._unresolved_failure = True
+                        # Track repeated identical failing calls. The
+                        # signature hashes the tool + params so near-
+                        # identical retries (same old_text, tweaked
+                        # new_text) still count as the same failure.
+                        _sig = tool_name + ":" + hashlib.md5(
+                            json.dumps(params, sort_keys=True, default=str).encode()
+                        ).hexdigest()[:12]
+                        _count = self._failure_signatures.get(_sig, 0) + 1
+                        self._failure_signatures[_sig] = _count
+                        if _count >= 2:
+                            self.logger.warning(
+                                f"  Stuck-loop: '{tool_name}' has failed "
+                                f"{_count} times with the same parameters "
+                                f"(step {self.step_count})"
+                            )
+                            self.messages.append({
+                                "role": "user",
+                                "content": (
+                                    f"⚠ STUCK: This exact {tool_name} call has now failed "
+                                    f"{_count} times with the same parameters. "
+                                    "Do NOT retry it unchanged. "
+                                    + ("Re-read the file with read_full_file and copy "
+                                       "old_text exactly from the current content, or "
+                                       "use a smaller, content-anchored edit. "
+                                       if tool_name == "edit_file" else
+                                       "Change your approach — different parameters, "
+                                       "a different tool, or a narrower query. ")
+                                    + "The file state above is authoritative; your "
+                                      "previous attempt was based on stale content."
+                                ),
+                            })
                     # Log directory listing details for debugging
                     if tool_name == "list_directory":
                         dir_path = params.get("path", ".")
@@ -2120,6 +2251,16 @@ class AgentEngine:
                         tool_name, params, result, self.root_dir,
                         step=self.step_count, enabled_tools=enabled_tools,
                     ):
+                        # Auto check_syntax results count for the
+                        # completion gate: a passing auto-check verifies
+                        # the edit just as a manual one would.
+                        _fu_res = (followup.step_entry or {}).get("result", {})
+                        if followup.step_entry and followup.step_entry.get("tool") == "check_syntax":
+                            if _fu_res.get("success", False):
+                                self._last_syntax_check_step = self.step_count
+                                self._unresolved_failure = False
+                            else:
+                                self._unresolved_failure = True
                         self.messages.extend(followup.messages)
                         if followup.step_entry is not None:
                             self.step_history.append(followup.step_entry)
@@ -2223,9 +2364,25 @@ class AgentEngine:
 
                 # No tool calls - LLM didn't produce a valid tool call.
                 # Send a format reminder so the LLM knows how to invoke tools properly.
+                # The reminder escalates in SPECIFICITY (never terminates):
+                # 1st failure = plain format reminder; 2nd = name the actual
+                # behaviour (prose before JSON); 3rd+ = demand a bare JSON
+                # object and state the streak. The counter resets on any
+                # successful tool execution.
+                self._consecutive_no_tool_call += 1
                 self.logger.warning(
-                    f"No tool calls in response (step {self.step_count}). "
-                    f"Response preview: {response}"
+                    f"No tool calls in response (step {self.step_count}, "
+                    f"consecutive no_tool_call #{self._consecutive_no_tool_call}). "
+                    f"Response preview: {response[:200]}"
+                )
+                _format_block = (
+                    '{{\\n'
+                    '  "tool": "<tool_name>",\\n'
+                    '  "<param_key>": "<param_value>",\\n'
+                    '  "rationale": "optional explanation"\\n'
+                    '}}\\n'
+                    "All parameters go at the top level — no \"params\" wrapper. "
+                    "Please use a tool call to continue."
                 )
                 if self.llm.was_runaway:
                     self.logger.info(
@@ -2240,15 +2397,41 @@ class AgentEngine:
                         "role": "user",
                         "content": (
                             "Your previous response was cut off — you produced more than "
-                            f"{_RUNAWAY_CHAR_THRESHOLD} characters without emitting a tool call. "
-                            "The system truncated your response. You MUST output a tool call using this exact JSON format:\n"
-                            '{{\n'
-                            '  "tool": "<tool_name>",\n'
-                            '  "<param_key>": "<param_value>",\n'
-                            '  "rationale": "optional explanation"\n'
-                            '}}\n'
-                            "All parameters go at the top level \u2014 no \"params\" wrapper. "
-                            "Please use a tool call to continue."
+                            f"{_RUNAWAY_CHAR_THRESHOLD} characters without emitting a complete tool call. "
+                            "The system truncated your response. "
+                            "Output the JSON object FIRST — no preamble, no analysis, "
+                            "no explanation before it. Put any reasoning in the "
+                            "\"rationale\" field inside the JSON.\n"
+                            + _format_block
+                        ),
+                    })
+                elif self._consecutive_no_tool_call == 1:
+                    self.messages.append({
+                        "role": "assistant",
+                        "content": "[MESSAGE WAS REDACTED]",
+                    })
+                    self.messages.append({
+                        "role": "user",
+                        "content": (
+                            "Your response did not include a tool call. "
+                            "To take an action, you MUST output a tool call using this exact JSON format:\n"
+                            + _format_block
+                        ),
+                    })
+                elif self._consecutive_no_tool_call == 2:
+                    self.messages.append({
+                        "role": "assistant",
+                        "content": "[MESSAGE WAS REDACTED]",
+                    })
+                    self.messages.append({
+                        "role": "user",
+                        "content": (
+                            "⚠ You have now failed to emit a tool call twice in a row. "
+                            "Your last response was prose/analysis with no JSON object. "
+                            "Analysis does not advance the task — only tool calls do. "
+                            "Output the JSON object FIRST, with nothing before it. "
+                            "Put any reasoning in the \"rationale\" field inside the JSON.\n"
+                            + _format_block
                         ),
                     })
                 else:
@@ -2256,19 +2439,15 @@ class AgentEngine:
                         "role": "assistant",
                         "content": "[MESSAGE WAS REDACTED]",
                     })
-                    # Format reminder — tell the LLM how to call tools.
                     self.messages.append({
                         "role": "user",
                         "content": (
-                            "Your response did not include a tool call. "
-                            "To take an action, you MUST output a tool call using this exact JSON format:\n"
-                            '{{\\n'
-                            '  "tool": "<tool_name>",\\n'
-                            '  "<param_key>": "<param_value>",\\n'
-                            '  "rationale": "optional explanation"\\n'
-                            '}}\\n'
-                            "All parameters go at the top level — no \"params\" wrapper. "
-                            "Please use a tool call to continue."
+                            f"⚠ {self._consecutive_no_tool_call} consecutive responses without a tool call. "
+                            "Your next response must be a BARE JSON object and nothing else — "
+                            "no prose, no markdown fences, no preamble, no trailing text. "
+                            "Start the response with '{' and end it with '}'. "
+                            "If you are unsure what to do, call list_directory or read_file first.\n"
+                            + _format_block
                         ),
                     })
                 self.step_history.append({

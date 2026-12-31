@@ -114,8 +114,11 @@ class EngineConfig:
     def get_max_context_tokens() -> int:
         """Get the max context token budget for the current conversation.
 
-        Returns 0 (unlimited) if not set — the default.
-        Users can set this in settings or via AIB_MAX_CONTEXT_TOKENS env var.
+        Returns a conservative default (128k tokens) when unset, so
+        context trimming actually engages on long runs instead of the
+        conversation growing without bound. Users can override via
+        settings or the AIB_MAX_CONTEXT_TOKENS env var; set either to 0
+        for unlimited.
         """
         val = _settings_get("max_context_tokens")
         if val is None:
@@ -126,7 +129,7 @@ class EngineConfig:
                     return int(env_val)
                 except ValueError:
                     pass
-            return 0  # unlimited by default
+            return 128000  # default budget — trimming engages on long runs
         return int(val)
 
     @staticmethod

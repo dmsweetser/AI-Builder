@@ -502,7 +502,7 @@ def api_stop_project(pid):
 def _run_engine_for_project(project_config: Dict[str, Any], output_dir: str):
     """Run the agent engine for a project in the background."""
     pid = project_config["id"]
-    app_logger.info(f"ENGINE_START pid={pid} root_dir={project_config.get('rootDirectory', '')} instructions={project_config.get('instructions', '')[:200]}...")
+    app_logger.info(f"ENGINE_START pid={pid} root_dir={project_config.get('rootDirectory', '')} instructions={project_config.get('instructions', '')}...")
     proj_lock = _get_project_lock(pid)
 
     # Signal that this thread is about to acquire the lock
@@ -531,7 +531,7 @@ def _run_engine_for_project(project_config: Dict[str, Any], output_dir: str):
             project_config, output_dir=output_dir,
             stop_event=engine_stop, terminated_event=terminated_event,
         )
-        app_logger.info(f"ENGINE_COMPLETE pid={pid} status={result.get('status', 'unknown')} steps={result.get('steps', 0)} summary={result.get('summary', '')[:200]}...")
+        app_logger.info(f"ENGINE_COMPLETE pid={pid} status={result.get('status', 'unknown')} steps={result.get('steps', 0)} summary={result.get('summary', '')}...")
 
         project, _ = get_project(pid)
         if project:
@@ -627,7 +627,7 @@ def api_list_chats():
                     with open(fpath, "r", encoding="utf-8") as f:
                         data = json.load(f)
                         first_message = data.get("messages", [{}])[0] if data.get("messages") else {}
-                        title = first_message.get("content", "New Chat")[:30]
+                        title = first_message.get("content", "New Chat")[:200]
                         timestamp = data.get("timestamp", data.get("id", ""))
                         chats.append({
                             "id": data.get("id", fname.replace(".json", "")),
@@ -997,7 +997,7 @@ def api_agent_inject():
     data = request.json
     project_id = data.get("project_id")
     instruction = data.get("instruction", "")
-    app_logger.info(f"INJECT pid={project_id} instruction={instruction[:200]}...")
+    app_logger.info(f"INJECT pid={project_id} instruction={instruction}...")
 
     if not project_id or not instruction:
         return jsonify({"error": "project_id and instruction required"}), 400
