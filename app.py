@@ -2445,7 +2445,10 @@ def api_kb_export_download():
 
     # Normalize: handle Windows backslashes and ensure we're within export dir
     file_path = os.path.normpath(file_path)
-    if file_path.startswith(export_dir):
+    # Separator-boundary check: a bare startswith() would let a sibling
+    # directory whose name starts with the export dir's name (e.g.
+    # "kb_exports_evil") pass as "inside" it.
+    if file_path == export_dir or file_path.startswith(export_dir.rstrip(os.sep) + os.sep):
         rel = os.path.relpath(file_path, export_dir)
         # Security: reject path traversal
         if '..' in rel.split(os.sep):

@@ -380,6 +380,16 @@ class TestSecurity(unittest.TestCase):
         result = ensure_under_root('/tmp/test.txt', TEST_PROJECT)
         self.assertEqual(result, '/tmp/test.txt')
 
+    def test_tmp_prefix_sibling_blocked(self):
+        # "/tmpfoo" shares the "/tmp" prefix but is not under it — the
+        # allowlist must require a separator boundary.
+        with self.assertRaises(SecurityError):
+            ensure_under_root('/tmpfoo/secret.txt', TEST_PROJECT)
+        with self.assertRaises(SecurityError):
+            ensure_under_root('/var/tmp2/secret.txt', TEST_PROJECT)
+        # ...while genuine children still pass.
+        self.assertEqual(ensure_under_root('/var/tmp/x', TEST_PROJECT), '/var/tmp/x')
+
     def test_nested_traversal_blocked(self):
         with self.assertRaises(SecurityError):
             ensure_under_root('src/../../../etc/hosts', TEST_PROJECT)
@@ -1295,6 +1305,79 @@ class TestStreamCutoff(unittest.TestCase):
         self.assertFalse(_should_cutoff_stream('thinking... {"tool": "x"'))
         self.assertEqual(_complete_json_object_end('{"a": 1} trailing'), 8)
         self.assertEqual(_complete_json_object_end('{"a": {"b": 1}}'), 15)
+
+
+class TestValidToolCallStart(unittest.TestCase):
+    """The pre-start runaway guard must disarm once a *validated* tool
+    call has started (valid tool name + a parameter key), and must NOT
+    disarm on prose, a bare '{', or a hallucinated tool name. This is
+    what keeps a long write_file streaming from being cut at 500 chars
+    while still cutting essays that never start real work."""
+
+    VALID = {"write_file", "list_directory", "task_completed", "read_file"}
+
+    def test_started_call_with_param_disarms(self):
+        from agent_engine.engine import _has_valid_tool_call_start
+        # Mid-string: content still streaming, object not complete.
+        self.assertTrue(_has_valid_tool_call_start(
+            '{"tool": "write_file", "path": "a.py", "content": "def f():\\n    return ',
+            self.VALID))
+        self.assertTrue(_has_valid_tool_call_start(
+            '```json\n{"tool": "list_directory", "path": ".', self.VALID))
+        # rationale alone counts as the committing key.
+        self.assertTrue(_has_valid_tool_call_start(
+            '{"tool": "read_file", "rationale": "check', self.VALID))
+
+    def test_bare_tool_name_is_not_a_start(self):
+        from agent_engine.engine import _has_valid_tool_call_start
+        self.assertFalse(_has_valid_tool_call_start(
+            '{"tool": "write_file"', self.VALID))
+        self.assertFalse(_has_valid_tool_call_start(
+            '{"tool": "write_file",', self.VALID))
+        self.assertFalse(_has_valid_tool_call_start(
+            '{"tool": "write_file", "path"', self.VALID))  # no colon yet
+
+    def test_unknown_tool_name_is_not_a_start(self):
+        from agent_engine.engine import _has_valid_tool_call_start
+        self.assertFalse(_has_valid_tool_call_start(
+            '{"tool": "delete_everything", "path": "x"', self.VALID))
+        # Without a registry (fallback mode) any non-empty name counts.
+        self.assertTrue(_has_valid_tool_call_start(
+            '{"tool": "delete_everything", "path": "x"'))
+
+    def test_prose_and_braces_do_not_count(self):
+        from agent_engine.engine import _has_valid_tool_call_start
+        self.assertFalse(_has_valid_tool_call_start(
+            'I will use write_file to create the file. ' * 20, self.VALID))
+        self.assertFalse(_has_valid_tool_call_start(
+            'Here is an example: {"example": true, "path": "x"', self.VALID))
+        self.assertFalse(_has_valid_tool_call_start(
+            'code: { "tool": "write_file" } in a string "{"', self.VALID))
+        self.assertFalse(_has_valid_tool_call_start('', self.VALID))
+        self.assertFalse(_has_valid_tool_call_start('no json at all', self.VALID))
+
+    def test_first_object_wins(self):
+        from agent_engine.engine import _has_valid_tool_call_start
+        # A non-tool object first must not be skipped to find a later one.
+        self.assertFalse(_has_valid_tool_call_start(
+            '{"note": "hi"} {"tool": "write_file", "path": "x"', self.VALID))
+
+    def test_runaway_thresholds_are_ordered(self):
+        from agent_engine.engine import _RUNAWAY_CHAR_THRESHOLD, _IN_FLIGHT_CHAR_THRESHOLD
+        self.assertLess(_RUNAWAY_CHAR_THRESHOLD, _IN_FLIGHT_CHAR_THRESHOLD)
+        # In-flight cap must exceed the max_tokens char budget (~32K) so a
+        # merely long call is never cut by it.
+        self.assertGreater(_IN_FLIGHT_CHAR_THRESHOLD, 32768)
+
+
+class TestGrepArgs(unittest.TestCase):
+    def test_dash_pattern_is_not_an_option(self):
+        from agent_engine.tools.grep_helpers import build_grep_args
+        args = build_grep_args('-f /etc/passwd', '/proj')
+        self.assertIsNotNone(args)
+        # Pattern must follow -e and the path must follow '--'.
+        self.assertEqual(args[args.index('-e') + 1], '-f /etc/passwd')
+        self.assertEqual(args[args.index('--') + 1], '/proj')
 
 
 class TestRequestUserInputPause(unittest.TestCase):

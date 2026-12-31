@@ -161,15 +161,152 @@ _POST_OBJECT_TAIL_LIMIT = 400
 
 
 # ---------------------------------------------------------------------------
-# Runaway-token guard: if the LLM produces more than this many chars without
-# emitting a *complete* JSON object, the response is truncated and the engine
-# will retry on the next loop iteration (the format reminder will be
-# re-sent). The check is on complete-object presence, NOT on the mere
-# presence of '{': a model that writes a 35K-char essay and only then starts
-# a tool call must still be cut, otherwise the guard never fires and the
-# whole essay is fed back as history.
+# Runaway guards (streaming, in LLMClient._call_custom_endpoint).
+#
+# Two distinct failure modes, two distinct limits:
+#
+# 1. PRE-START runaway: the model rambles (essay, repeated reasoning,
+#    hallucinated prose) and never starts a real tool call. Cut once the
+#    buffer exceeds _RUNAWAY_CHAR_THRESHOLD without a *validated* tool-call
+#    start (see _has_valid_tool_call_start). The old check required a
+#    *complete* JSON object, which killed legitimate long calls (a
+#    write_file payload is still mid-string at 500 chars) and let a
+#    35K-char essay through if it eventually contained any '{'. A
+#    validated start — a top-level "tool" key naming a registered tool,
+#    followed by at least one well-formed parameter key — is strong
+#    evidence real work has begun, so the pre-start limit disarms.
+#
+# 2. IN-FLIGHT runaway: a call has started but never concludes (the model
+#    streams an unbounded string, e.g. a write_file that never closes).
+#    Cut once the buffer exceeds _IN_FLIGHT_CHAR_THRESHOLD with no
+#    complete object yet. This is a safety net only — it is set far above
+#    any legitimate single call (max_tokens is 8192, ~32K chars) so it
+#    never fires on a call that is merely long.
+#
+# Both cuts set was_runaway so the engine sends the runaway-specific
+# reminder instead of feeding the truncated mess back as history.
 # ---------------------------------------------------------------------------
 _RUNAWAY_CHAR_THRESHOLD = 500
+_IN_FLIGHT_CHAR_THRESHOLD = 40000
+
+
+def _has_valid_tool_call_start(text: str, valid_tool_names=None) -> bool:
+    """True if *text* contains the start of a plausible, valid tool call.
+
+    A start counts only when ALL of these hold, scanning the first
+    top-level JSON object (string-aware, so a '{' or '}' inside a string
+    value cannot fake it):
+
+    * the object opens with a top-level ``"tool"`` key whose string value
+      is a registered tool name (when *valid_tool_names* is given; an
+      unknown name is a hallucinated call, not a start), and
+    * at least one further top-level key follows it, in the form
+      ``"key": <value>`` — a parameter, ``rationale``, or anything else.
+      A bare ``{"tool": "write_file"`` with no param yet is not enough:
+      it may be an abandoned stub, and the pre-start limit should still
+      apply until the model commits to a parameter.
+
+    This is deliberately a *prefix* check: the object need not be
+    complete. That is the whole point — a write_file with 20K chars of
+    content still streaming is a started call and must not be cut by the
+    pre-start limit. Conversely, prose mentioning a tool name, a '{'
+    inside a code sample, or ``{"tool": "not_a_tool"}`` do not count.
+    """
+    if not text or '"' not in text:
+        return False
+    # Find the first '{' that is not inside a string.
+    i = 0
+    in_string = False
+    escape = False
+    start = None
+    while i < len(text):
+        ch = text[i]
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == '\\':
+                escape = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch == '{':
+            start = i
+            break
+        i += 1
+    if start is None:
+        return False
+
+    def _skip_ws(pos: int) -> int:
+        while pos < len(text) and text[pos] in ' \t\r\n':
+            pos += 1
+        return pos
+
+    def _read_string(pos: int):
+        """Read a JSON string starting at text[pos] == '"'.
+        Returns (value, next_pos) or (None, pos) if unterminated/invalid."""
+        if pos >= len(text) or text[pos] != '"':
+            return None, pos
+        pos += 1
+        out = []
+        while pos < len(text):
+            ch = text[pos]
+            if ch == '\\' and pos + 1 < len(text):
+                nxt = text[pos + 1]
+                if nxt in '"\\/':
+                    out.append(nxt)
+                elif nxt == 'n':
+                    out.append('\n')
+                elif nxt == 't':
+                    out.append('\t')
+                elif nxt == 'r':
+                    out.append('\r')
+                elif nxt == 'b':
+                    out.append('\b')
+                elif nxt == 'f':
+                    out.append('\f')
+                elif nxt == 'u' and pos + 5 < len(text) + 1 and pos + 5 < len(text):
+                    try:
+                        out.append(chr(int(text[pos + 2:pos + 6], 16)))
+                        pos += 4
+                    except ValueError:
+                        return None, pos
+                else:
+                    # Unknown escape — treat literally; still a string.
+                    out.append(nxt)
+                pos += 2
+                continue
+            if ch == '"':
+                return ''.join(out), pos + 1
+            out.append(ch)
+            pos += 1
+        return None, pos  # unterminated
+
+    pos = _skip_ws(start + 1)
+    key, pos = _read_string(pos)
+    if key != 'tool':
+        return False
+    pos = _skip_ws(pos)
+    if pos >= len(text) or text[pos] != ':':
+        return False
+    pos = _skip_ws(pos + 1)
+    tool_name, pos = _read_string(pos)
+    if not tool_name:
+        return False
+    if valid_tool_names is not None and tool_name not in valid_tool_names:
+        return False
+    # Require at least one further top-level key: "key": <value-start>.
+    # The value need not be complete (it may still be streaming), but the
+    # key and colon must be present and the key must be a non-empty string.
+    pos = _skip_ws(pos)
+    if pos >= len(text) or text[pos] != ',':
+        return False
+    pos = _skip_ws(pos + 1)
+    next_key, pos = _read_string(pos)
+    if not next_key:
+        return False
+    pos = _skip_ws(pos)
+    return pos < len(text) and text[pos] == ':'
 
 
 # ---------------------------------------------------------------------------
@@ -358,8 +495,18 @@ class LLMClient:
         # not make every later no_tool_call look like a truncation.
         self.was_runaway = False
 
+        # Registered tool names for validating a tool-call *start* in the
+        # streaming runaway guard. Best-effort: if the registry cannot be
+        # built here, fall back to name-only validation (any non-empty
+        # "tool" value counts) rather than disabling the guard.
+        try:
+            _valid_tool_names = frozenset(get_registry().tool_names())
+        except Exception:
+            _valid_tool_names = None
+
         content = ""
         reasoning = ""
+        _last_persisted_len = 0  # chars of `content` last written to response_file
         call_start = time.time()
 
         try:
@@ -442,7 +589,14 @@ class LLMClient:
                             c = delta.get('content')
                             if c:
                                 content += c
-                                if response_file and len(content) % 100 == 0:
+                                # Persist a live copy of the partial response
+                                # so a crash mid-stream still leaves the
+                                # in-flight text on disk. The old check
+                                # `len(content) % 100 == 0` almost never
+                                # fired (chunk sizes rarely land on a
+                                # multiple of 100), so this was dead code.
+                                if response_file and len(content) - _last_persisted_len >= 1000:
+                                    _last_persisted_len = len(content)
                                     with open(response_file, 'w', encoding='utf-8') as rf:
                                         rf.write(content)
                                 # Early cutoff: stop reading the stream once a
@@ -458,25 +612,34 @@ class LLMClient:
                                 # inside edit_file revision content).
                                 if _should_cutoff_stream(content):
                                     break
-                                # Runaway guard: cut when the buffer exceeds
-                                # the threshold with no COMPLETE JSON object
-                                # yet. Checking only for '{' let prose-first
-                                # responses (essay, then a tool call) stream
-                                # to 35K+ chars before failing no_tool_call.
-                                # A complete object means the model is
-                                # mid-tool-call (e.g. a large edit_file
-                                # payload) — never cut those; the
-                                # post-object tail limit handles rambling
-                                # after the first object.
-                                if _RUNAWAY_CHAR_THRESHOLD > 0 and len(content) > _RUNAWAY_CHAR_THRESHOLD and _complete_json_object_end(content) is None:
-                                    logging.warning(
+                                # Runaway guards (see _RUNAWAY_CHAR_THRESHOLD /
+                                # _IN_FLIGHT_CHAR_THRESHOLD above). The
+                                # pre-start guard fires only when no
+                                # *validated* tool-call start has been seen —
+                                # a write_file still streaming its content
+                                # string is a started call and must not be
+                                # cut. Once a start is validated, only the
+                                # far-higher in-flight cap applies, and only
+                                # until a complete object exists.
+                                if _complete_json_object_end(content) is None:
+                                    if len(content) > _RUNAWAY_CHAR_THRESHOLD and not _has_valid_tool_call_start(content, _valid_tool_names):
+                                        logging.warning(
                                             f"Runaway response truncated at {_RUNAWAY_CHAR_THRESHOLD} chars "
+                                            f"with no valid tool call started yet (step {step}). "
+                                            f"Response length: {len(content)} chars."
+                                        )
+                                        self.was_runaway = True
+                                        content = content[:_RUNAWAY_CHAR_THRESHOLD]
+                                        break
+                                    if _IN_FLIGHT_CHAR_THRESHOLD > 0 and len(content) > _IN_FLIGHT_CHAR_THRESHOLD:
+                                        logging.warning(
+                                            f"Runaway response truncated at {_IN_FLIGHT_CHAR_THRESHOLD} chars "
                                             f"with no complete tool call yet (step {step}). "
                                             f"Response length: {len(content)} chars."
                                         )
-                                    self.was_runaway = True
-                                    content = content[:_RUNAWAY_CHAR_THRESHOLD]
-                                    break
+                                        self.was_runaway = True
+                                        content = content[:_IN_FLIGHT_CHAR_THRESHOLD]
+                                        break
                             # Collect reasoning as fallback (only when content is empty)
                             r = delta.get('reasoning_content')
                             if r:
@@ -2385,26 +2548,55 @@ class AgentEngine:
                     "Please use a tool call to continue."
                 )
                 if self.llm.was_runaway:
-                    self.logger.info(
-                        f"Runaway truncation detected (response >= {_RUNAWAY_CHAR_THRESHOLD} chars). "
-                        f"Injecting runaway-specific format reminder."
-                    )
-                    # For runaway truncations: do NOT append the raw response
-                    # (it's a truncated mess that only confuses the LLM).
-                    # Instead, inject a clean reminder that tells the LLM it
-                    # was cut off and needs to start over with a tool call.
-                    self.messages.append({
-                        "role": "user",
-                        "content": (
-                            "Your previous response was cut off — you produced more than "
-                            f"{_RUNAWAY_CHAR_THRESHOLD} characters without emitting a complete tool call. "
-                            "The system truncated your response. "
-                            "Output the JSON object FIRST — no preamble, no analysis, "
-                            "no explanation before it. Put any reasoning in the "
-                            "\"rationale\" field inside the JSON.\n"
-                            + _format_block
-                        ),
-                    })
+                    # Distinguish the two runaway cuts: a pre-start cut
+                    # (no validated tool-call start) means the model never
+                    # got to work — tell it to start with the JSON. An
+                    # in-flight cut (a call had started but never closed)
+                    # means a long payload was abandoned mid-stream — tell
+                    # it to restart the SAME call cleanly, not to continue
+                    # the truncated stub, which would never parse.
+                    _started = _has_valid_tool_call_start(response)
+                    if _started:
+                        self.logger.info(
+                            "Runaway truncation of a started tool call "
+                            f"(step {self.step_count}); asking LLM to restart it."
+                        )
+                        self.messages.append({
+                            "role": "user",
+                            "content": (
+                                "Your previous response was cut off mid-tool-call: "
+                                "you started a tool call but it never closed, so "
+                                "nothing was executed. Restart the SAME tool call "
+                                "from scratch as one complete JSON object — do "
+                                "not continue the truncated text. If the payload "
+                                "was very large, split the work into smaller "
+                                "calls (e.g. write the file in parts with "
+                                "edit_file) instead of one huge object.\n"
+                                + _format_block
+                            ),
+                        })
+                    else:
+                        self.logger.info(
+                            f"Runaway truncation detected (response >= {_RUNAWAY_CHAR_THRESHOLD} chars, "
+                            "no valid tool call started). "
+                            "Injecting runaway-specific format reminder."
+                        )
+                        # For runaway truncations: do NOT append the raw response
+                        # (it's a truncated mess that only confuses the LLM).
+                        # Instead, inject a clean reminder that tells the LLM it
+                        # was cut off and needs to start over with a tool call.
+                        self.messages.append({
+                            "role": "user",
+                            "content": (
+                                "Your previous response was cut off — you produced more than "
+                                f"{_RUNAWAY_CHAR_THRESHOLD} characters without starting a valid tool call. "
+                                "The system truncated your response. "
+                                "Output the JSON object FIRST — no preamble, no analysis, "
+                                "no explanation before it. Put any reasoning in the "
+                                "\"rationale\" field inside the JSON.\n"
+                                + _format_block
+                            ),
+                        })
                 elif self._consecutive_no_tool_call == 1:
                     self.messages.append({
                         "role": "assistant",

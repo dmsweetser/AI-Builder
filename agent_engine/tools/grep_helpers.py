@@ -27,10 +27,12 @@ _IS_WINDOWS = platform.system() == 'Windows'
 def build_grep_args(pattern: str, search_dir: str) -> list | None:
     """Build cross-platform grep command arguments."""
     if _OSX_OR_LINUX:
+        # Use -e so a pattern starting with '-' (e.g. "-f /etc/passwd")
+        # is treated as the pattern, not as a grep option. Without it,
+        # an LLM-supplied pattern could inject flags into the command.
         return (
-            ['grep', '-rn', '--include=*', '-I']
+            ['grep', '-rn', '--include=*', '-I', '-e', pattern, '--', search_dir]
             + _EXCLUDE_DIRS
-            + [pattern, search_dir]
         )
     elif _IS_WINDOWS:
         return None

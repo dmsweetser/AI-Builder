@@ -53,9 +53,12 @@ def ensure_under_root(filepath: str, root_dir: str) -> str:
         # Allow absolute paths that equal the root_dir itself
         if full == root_dir:
             return full
-        # Allow absolute paths in well-known writable directories
+        # Allow absolute paths in well-known writable directories.
+        # Require a path-separator boundary: "/tmpfoo" must NOT match
+        # the "/tmp" prefix, or any sibling dir named tmp* becomes
+        # writable outside the project root.
         for prefix in ALLOWED_ABSOLUTE_PREFIXES:
-            if full == prefix or full.startswith(prefix):
+            if full == prefix or full.startswith(prefix.rstrip('/') + '/'):
                 return full
         raise SecurityError(f"Absolute path escapes project root and is not in a permitted directory: {filepath} -> {full}")
     else:
