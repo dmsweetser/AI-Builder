@@ -169,7 +169,7 @@ _POST_OBJECT_TAIL_LIMIT = 400
 # a tool call must still be cut, otherwise the guard never fires and the
 # whole essay is fed back as history.
 # ---------------------------------------------------------------------------
-_RUNAWAY_CHAR_THRESHOLD = 10000
+_RUNAWAY_CHAR_THRESHOLD = 500
 
 
 # ---------------------------------------------------------------------------
