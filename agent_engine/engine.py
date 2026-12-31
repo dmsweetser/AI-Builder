@@ -1116,19 +1116,6 @@ class AgentEngine:
         # Allow user to continue after max_steps
         self._continue_requested = False
 
-        # --- Stuck-loop detection: track consecutive failed tool executions ---
-        # If the LLM keeps making the same type of error (e.g. bad edit_file
-        # line numbers, malformed syntax), the engine injects a stronger
-        # recovery prompt after N consecutive failures of the same type.
-        self._consecutive_failures: List[str] = []  # tool_name of last N failures
-        self._stuck_threshold = 3  # same tool fails N times in a row
-        # Consecutive responses with no parseable tool call. Escalate the
-        # reminder, then terminate — re-sending the same reminder forever
-        # burned 45 minutes / 111 steps in a real run (80 no_tool_call
-        # failures) without ever recovering.
-        self._consecutive_no_tool_call = 0
-        self._no_tool_call_limit = 3
-
         # --- In-memory job state repository ---
         # The repo is the authoritative source of truth for job status.
         # File-based writes remain in _update_status and _persist_step for
@@ -2125,7 +2112,6 @@ class AgentEngine:
                     # tool step: an assistant request followed by its
                     # [TOOL_RESULT], recorded in step history and streamed
                     # to the UI like any other tool call.
-                    followup_failed = False
                     try:
                         enabled_tools = set(self.tools.get_enabled_tools())
                     except Exception:
@@ -2135,8 +2121,6 @@ class AgentEngine:
                         step=self.step_count, enabled_tools=enabled_tools,
                     ):
                         self.messages.extend(followup.messages)
-                        if followup.was_failure:
-                            followup_failed = True
                         if followup.step_entry is not None:
                             self.step_history.append(followup.step_entry)
                             self._job_state_repo.append_step(self.job_id, followup.step_entry)
@@ -2196,49 +2180,6 @@ class AgentEngine:
                         except Exception:
                             pass
 
-                    # --- Stuck-loop detection ---
-                    # Track consecutive failures of the same tool. If the LLM
-                    # keeps failing on the same tool, inject a recovery prompt
-                    # that tells it to change strategy entirely.
-                    was_failure = not tool_result.get("success", True)
-                    if was_failure:
-                        self._consecutive_failures.append(tool_name)
-                    else:
-                        self._consecutive_failures.clear()
-                        # A real tool call resets the no_tool_call streak.
-                        self._consecutive_no_tool_call = 0
-                    # Auto-follow-up failures (e.g. check_syntax after an
-                    # edit) count toward stuck-loop detection too — append
-                    # after the primary tracking above, which would
-                    # otherwise clear them on a successful primary tool.
-                    if followup_failed:
-                        self._consecutive_failures.append("auto_verify")
-
-                    if len(self._consecutive_failures) >= self._stuck_threshold:
-                        failed_tool = self._consecutive_failures[-1]
-                        self.logger.warning(
-                            f"  Stuck-loop detected: tool '{failed_tool}' failed "
-                            f"{len(self._consecutive_failures)} consecutive times. "
-                            f"Injecting recovery prompt."
-                        )
-                        self.messages.append({
-                            "role": "user",
-                            "content": (
-                                f"⚠ RECOVERY: You have failed {len(self._consecutive_failures)} "
-                                f"consecutive times on '{failed_tool}'. "
-                                f"This means your approach to this tool is not working. "
-                                f"Try a COMPLETELY DIFFERENT approach:\n"
-                                f"1. Step back and re-read the file with read_file first.\n"
-                                f"2. Verify the exact line numbers before editing.\n"
-                                f"3. Make a SMALLER, more focused change.\n"
-                                f"4. If the tool keeps failing, try a different tool entirely.\n"
-                                f"Example: Instead of edit_file, consider using write_file to "
-                                f"rewrite the entire file if the edits are too complex."
-                            ),
-                        })
-                        # Reset the counter so we don't spam recovery prompts
-                        self._consecutive_failures.clear()
-
                     # Re-inject any additional tool calls parsed from the
                     # same response (see the note at the top of the
                     # `if tool_calls:` block). They must run on subsequent
@@ -2286,30 +2227,6 @@ class AgentEngine:
                     f"No tool calls in response (step {self.step_count}). "
                     f"Response preview: {response}"
                 )
-                self._consecutive_no_tool_call += 1
-                if self._consecutive_no_tool_call >= self._no_tool_call_limit:
-                    # Escalation exhausted: the model has ignored repeated
-                    # format reminders. Terminate with a clear status rather
-                    # than looping until max_steps (a real run did this 80
-                    # times over 45 minutes and never recovered).
-                    self.logger.error(
-                        f"Terminating: {self._consecutive_no_tool_call} consecutive "
-                        f"responses without a tool call (limit {self._no_tool_call_limit})."
-                    )
-                    self._update_status(
-                        "error",
-                        error=(
-                            f"LLM produced {self._consecutive_no_tool_call} consecutive "
-                            "responses without a valid tool call."
-                        ),
-                    )
-                    return {
-                        "status": "error",
-                        "error": "no_tool_call",
-                        "steps": self.step_count,
-                        "step_history": self.step_history,
-                    }
-                _strict = self._consecutive_no_tool_call >= 2
                 if self.llm.was_runaway:
                     self.logger.info(
                         f"Runaway truncation detected (response >= {_RUNAWAY_CHAR_THRESHOLD} chars). "
@@ -2340,41 +2257,20 @@ class AgentEngine:
                         "content": "[MESSAGE WAS REDACTED]",
                     })
                     # Format reminder — tell the LLM how to call tools.
-                    # On the second consecutive failure, tighten it: the
-                    # model is clearly wrapping calls in prose/fences, so
-                    # demand a bare JSON object and nothing else.
-                    if _strict:
-                        self.messages.append({
-                            "role": "user",
-                            "content": (
-                                "⚠ FORMAT FAILURE (2nd consecutive): your last response "
-                                "again contained no executable tool call. Prose, "
-                                "markdown fences (```json), and 'Next step:' narration "
-                                "are NOT tool calls and are discarded. Your ENTIRE next "
-                                "response must be exactly ONE bare JSON object — no "
-                                "leading text, no trailing text, no code fences:\n"
-                                '{{"tool": "<tool_name>", "<param_key>": "<param_value>", '
-                                '"rationale": "optional"}}\n'
-                                "All parameters go at the top level — no \"params\" "
-                                "wrapper. One tool call per response."
-                            ),
-                        })
-                    else:
-                        # Format reminder — tell the LLM how to call tools
-                        self.messages.append({
-                            "role": "user",
-                            "content": (
-                                "Your response did not include a tool call. "
-                                "To take an action, you MUST output a tool call using this exact JSON format:\n"
-                                '{{\\n'
-                                '  "tool": "<tool_name>",\\n'
-                                '  "<param_key>": "<param_value>",\\n'
-                                '  "rationale": "optional explanation"\\n'
-                                '}}\\n'
-                                "All parameters go at the top level — no \"params\" wrapper. "
-                                "Please use a tool call to continue."
-                            ),
-                        })
+                    self.messages.append({
+                        "role": "user",
+                        "content": (
+                            "Your response did not include a tool call. "
+                            "To take an action, you MUST output a tool call using this exact JSON format:\n"
+                            '{{\\n'
+                            '  "tool": "<tool_name>",\\n'
+                            '  "<param_key>": "<param_value>",\\n'
+                            '  "rationale": "optional explanation"\\n'
+                            '}}\\n'
+                            "All parameters go at the top level — no \"params\" wrapper. "
+                            "Please use a tool call to continue."
+                        ),
+                    })
                 self.step_history.append({
                     "step": self.step_count,
                     "tool": "llm_response",

@@ -1436,9 +1436,8 @@ class TestEngineLoopEdgeCases(unittest.TestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_no_tool_call_nudge_added(self):
-        # Three consecutive prose-only responses must TERMINATE the run
-        # (error/no_tool_call) instead of nudging forever until max_steps —
-        # the old behavior burned 45 min / 111 steps in a real run.
+        # Prose-only responses get a format reminder each step and the run
+        # continues until max_steps — no early termination for no-tool-call.
         tmpdir = tempfile.mkdtemp()
         try:
             mock_llm = MagicMock()
@@ -1447,19 +1446,19 @@ class TestEngineLoopEdgeCases(unittest.TestCase):
                 "raw_request": "", "raw_response": "",
             }
             mock_llm.was_runaway = False
-            engine = _make_engine(tmpdir, max_steps=10)
+            engine = _make_engine(tmpdir, max_steps=3)
             engine.llm = mock_llm
             result = engine.run()
-            self.assertEqual(result["status"], "error")
-            self.assertEqual(result["error"], "no_tool_call")
+            self.assertEqual(result["status"], "max_steps_reached")
             self.assertEqual(result["steps"], 3)
             assistant_msgs = [m for m in engine.messages if m.get("role") == "assistant"]
             self.assertTrue(len(assistant_msgs) > 0)
             # Engine redacts non-JSON responses to prevent LLM confusion
             self.assertIn("[MESSAGE WAS REDACTED]", assistant_msgs[0].get("content", ""))
-            # Second failure escalates to the strict bare-JSON reminder
+            # Every nudge is the plain format reminder
             user_msgs = [m.get("content", "") for m in engine.messages if m.get("role") == "user"]
-            self.assertTrue(any("FORMAT FAILURE" in m for m in user_msgs))
+            self.assertTrue(any("Your response did not include a tool call." in m for m in user_msgs))
+            self.assertFalse(any("FORMAT FAILURE" in m for m in user_msgs))
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
