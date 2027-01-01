@@ -112,24 +112,36 @@ class EngineConfig:
 
     @staticmethod
     def get_max_context_tokens() -> int:
-        """Get the max context token budget for the current conversation.
+        """Get the model's total context window in tokens.
 
-        Returns a conservative default (128k tokens) when unset, so
-        context trimming actually engages on long runs instead of the
-        conversation growing without bound. Users can override via
-        settings or the AIB_MAX_CONTEXT_TOKENS env var; set either to 0
-        for unlimited.
+        This is the *window*, not the prompt budget: the engine
+        subtracts the reply reserve (max_tokens=8192) and a safety
+        margin via ``context_manager.prompt_budget`` before trimming.
+        Returns 0 for unlimited/unknown, which disables trimming.
+
+        Precedence: settings value, then ``AIB_MAX_CONTEXT_TOKENS``
+        env var, then a conservative 32768 default (typical local
+        llama.cpp ``-c``) so trimming engages on long runs instead of
+        the conversation growing until the server rejects the prompt.
         """
         val = _settings_get("max_context_tokens")
         if val is None:
-            # Check environment variable as fallback
             env_val = os.environ.get("AIB_MAX_CONTEXT_TOKENS")
             if env_val:
                 try:
                     return int(env_val)
                 except ValueError:
                     pass
-            return 128000  # default budget — trimming engages on long runs
+            return 32768  # default window — trimming engages on long runs
+        return int(val)
+
+    @staticmethod
+    def get_context_output_reserve() -> int:
+        """Tokens reserved for the model's reply (must match the
+        ``max_tokens`` sent to the endpoint)."""
+        val = _settings_get("context_output_reserve")
+        if val is None:
+            return 8192
         return int(val)
 
     @staticmethod

@@ -1,14 +1,62 @@
 """Context-aware message trimming and token estimation for the agent engine.
 
-Provides deterministic context trimming that:
-1. Estimates tokens in the current conversation.
-2. Trims low-value messages (tool results, directory listings, old files)
-   while preserving the last N messages verbatim.
-3. Respects a per-job max_context_tokens budget.
+Design goals (in priority order):
+
+1. **Never exceed the model context limit, if at all possible.**
+   The budget handed to the trimmer is the *prompt* budget: the model's
+   context window minus a reserve for the reply (``max_tokens`` sent to
+   the endpoint) and a safety margin.  Token estimates are deliberately
+   conservative (chars/3, not chars/4) so the estimate over-counts
+   rather than under-counts.  A single message that alone exceeds the
+   budget is truncated in place — the trimmer never gives up and sends
+   an over-budget prompt.
+
+2. **Preserve KV-cache contiguity for llama.cpp / local servers.**
+   llama.cpp reuses the KV cache only for a *common prefix* of the
+   prompt.  So trimming never edits, reorders, or inserts into the
+   prefix of the conversation: it only ever drops whole messages from
+   the *middle* (oldest first), keeping the system prompt and the
+   leading history byte-identical, and keeping the recent tail
+   verbatim.  Trimming is also *sticky*: once a message has been
+   evicted it stays evicted (the engine keeps the trimmed list), so
+   the prefix does not oscillate between calls.  No synthetic
+   "summary" messages are injected — an injected note would shift
+   every subsequent token and invalidate the whole cache.
+
+3. **Deterministic, value-based eviction — no summarisation.**
+   Eviction order is a pure function of the message list: lowest
+   value first, ties broken by oldest first.  Nothing is rewritten,
+   paraphrased, or summarised; a dropped message is simply gone from
+   the prompt (the full record remains in ``steps.jsonl`` /
+   ``step_history`` for audit and resume).  The same input always
+   produces the same output.
+
+Conversation shape the trimmer understands (see ``engine.py``):
+
+* ``system`` — the system prompt (always kept).
+* ``assistant`` — an LLM response; normally a single JSON tool call.
+* ``user`` — either a genuine user instruction, an engine-injected
+  reminder, or a tool result.  Tool results come in two shapes:
+
+  - live runs: ``[TOOL_RESULT]\\n{json}\\n[TOOL_RESULT]`` where the
+    JSON is the result dict (``success``/``content``/``error``) and
+    the tool name is *not* in the payload — it is the ``"tool"`` of
+    the immediately preceding assistant message;
+  - resume reconstruction in ``app.py``:
+    ``[TOOL RESULT for <name>]\\n...\\n[END TOOL RESULT]``.
+
+  An assistant message and the tool result that answers it form a
+  *pair*: they are evicted together, never split, so the model never
+  sees a result without its call (or a call whose result vanished
+  mid-pair in a way that breaks alternation).
+
+The trimmer is pure: it never mutates its input list or the message
+dicts inside it, and it returns a new list.
 """
 
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -17,20 +65,49 @@ logger = logging.getLogger(__name__)
 # Token estimation
 # ---------------------------------------------------------------------------
 
+# Conservative divisor.  English/code averages ~4 chars/token, but JSON
+# punctuation, identifiers and minified-ish content tokenise much denser
+# (often ~3 chars/token).  Over-estimating only trims a little early;
+# under-estimating is what overflows the window.  Per-message overhead
+# (role, separators, chat-template tokens) is added on top.
+CHARS_PER_TOKEN = 3
+MESSAGE_OVERHEAD_TOKENS = 4
+
+# Reply reserve: the endpoint is called with max_tokens=8192 (see
+# engine.py).  The prompt budget must leave room for that reply, or a
+# "fitting" prompt still overflows the window once generation starts.
+DEFAULT_OUTPUT_RESERVE_TOKENS = 8192
+# Extra headroom for estimator error and chat-template overhead.
+DEFAULT_SAFETY_MARGIN_TOKENS = 1024
+
+
 def estimate_tokens(text: str) -> int:
-    """Rough token estimate: ~4 chars per token for English/code."""
-    return max(1, len(text) // 4)
+    """Conservative token estimate for a raw string (~3 chars/token)."""
+    if not text:
+        return 0
+    return max(1, len(text) // CHARS_PER_TOKEN)
+
+
+def _content_text(content: Any) -> str:
+    """Flatten a message ``content`` (str or multimodal list) to text."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text":
+                parts.append(part.get("text", ""))
+            elif isinstance(part, str):
+                parts.append(part)
+        return " ".join(parts)
+    if content is None:
+        return ""
+    return str(content)
 
 
 def estimate_message_tokens(msg: Dict[str, Any]) -> int:
     """Estimate token count for a single conversation message."""
-    content = msg.get("content", "")
-    if isinstance(content, list):
-        # Multi-modal: sum text parts
-        content = " ".join(
-            p.get("text", "") for p in content if p.get("type") == "text"
-        )
-    return estimate_tokens(content)
+    return estimate_tokens(_content_text(msg.get("content", ""))) + MESSAGE_OVERHEAD_TOKENS
 
 
 def total_context_tokens(messages: List[Dict[str, Any]]) -> int:
@@ -38,11 +115,26 @@ def total_context_tokens(messages: List[Dict[str, Any]]) -> int:
     return sum(estimate_message_tokens(m) for m in messages)
 
 
+def prompt_budget(
+    context_window: int,
+    output_reserve: int = DEFAULT_OUTPUT_RESERVE_TOKENS,
+    safety_margin: int = DEFAULT_SAFETY_MARGIN_TOKENS,
+) -> int:
+    """Prompt budget = context window minus reply reserve and margin.
+
+    Returns 0 when ``context_window`` is 0 (unlimited / unknown), which
+    callers treat as "do not trim".
+    """
+    if context_window <= 0:
+        return 0
+    return max(0, context_window - output_reserve - safety_margin)
+
+
 # ---------------------------------------------------------------------------
-# Message value scoring (higher = more important)
+# Message classification
 # ---------------------------------------------------------------------------
 
-# Tools whose results are considered "low value" for context purposes.
+# Tools whose results are bulk data the model can re-fetch cheaply.
 LOW_VALUE_TOOLS = {
     "list_directory",
     "grep_code",
@@ -50,18 +142,42 @@ LOW_VALUE_TOOLS = {
     "read_file",
 }
 
-# Tools that can produce very large results and should be aggressively trimmed.
+# Tools that can produce very large results and are the first eviction
+# candidates once they are no longer recent.
 HIGH_VOLUME_TOOLS = {
     "read_full_file",
     "decompile_jar",
 }
 
-# Threshold: a tool result shorter than this is considered "small" and
-# eligible for summarisation during trimming.
-SMALL_RESULT_THRESHOLD = 5000
+# Tools whose results carry state the model cannot cheaply reconstruct
+# (errors to fix, mutations to verify, user-facing turns).
+HIGH_VALUE_TOOLS = {
+    "task_completed",
+    "respond_to_user",
+    "request_user_input",
+    "edit_file",
+    "write_file",
+    "delete_file",
+    "check_syntax",
+    "create_tool",
+}
 
-# Threshold for "very large" results that should be trimmed more aggressively.
-LARGE_RESULT_THRESHOLD = 20000
+# Genuine user instructions / engine reminders that must survive.
+_PROTECTED_USER_MARKERS = (
+    "TASK INSTRUCTIONS",
+    "CONTINUATION",
+    "NEW USER INSTRUCTION",
+    "PENDING TOOL APPROVAL",
+    "USER RESPONSE",
+    "REMINDER",
+    "COMPLETION",
+    "[COMPLETION]",
+    "FORMAT ERROR",
+    "STUCK:",
+)
+
+_TOOL_RESULT_RE = re.compile(r"\[TOOL RESULT for ([^\]]+)\]")
+_TOOL_CALL_RE = re.compile(r'"tool"\s*:\s*"([^"]+)"')
 
 
 def _is_system_message(msg: Dict[str, Any]) -> bool:
@@ -76,258 +192,332 @@ def _is_assistant_message(msg: Dict[str, Any]) -> bool:
     return msg.get("role") == "assistant"
 
 
-def _is_tool_result(msg: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
-    """Return (is_tool_result, tool_name)."""
+def _is_tool_result_message(msg: Dict[str, Any]) -> bool:
+    """True for user messages carrying a tool result (either format)."""
+    if msg.get("role") != "user":
+        return False
     content = msg.get("content", "")
-    if isinstance(content, str) and "[TOOL_RESULT]" in content:
-        # Try to extract tool name from content
-        try:
-            data = json.loads(content)
-            # It's a JSON string
-            pass
-        except (json.JSONDecodeError, TypeError):
-            pass
-        # Look for tool name in the content
-        for prefix in ["[TOOL_RESULT]", "[TOOL RESULT for "]:
-            if prefix in content:
-                return True, None
-        return True, None
-    return False, None
+    if not isinstance(content, str):
+        return False
+    return "[TOOL_RESULT]" in content or "[TOOL RESULT for " in content
 
 
-def _extract_tool_name_from_content(content: str) -> Optional[str]:
-    """Extract the tool name from a tool result message content."""
+def _tool_name_from_result_content(content: str) -> Optional[str]:
+    """Tool name embedded in a resume-format result, if present."""
+    m = _TOOL_RESULT_RE.search(content)
+    return m.group(1).strip() if m else None
+
+
+def _tool_name_from_assistant_content(content: str) -> Optional[str]:
+    """Tool name from an assistant message's JSON tool call, if any."""
     if not isinstance(content, str):
         return None
-    import re
-    # Match "[TOOL RESULT for tool_name]"
-    m = re.search(r'\[TOOL_RESULT for ([^\]]+)\]', content)
-    if m:
-        return m.group(1)
-    # Match "[TOOL_RESULT]\n{...tool...}" — the JSON may be on the next line(s)
-    # Try parsing the whole content as JSON first (some callers wrap the entire tool result in JSON)
-    try:
-        obj = json.loads(content.strip())
-        if isinstance(obj, dict) and 'tool' in obj:
-            return obj['tool']
-    except (json.JSONDecodeError, IndexError, ValueError):
-        pass
-    # Try finding a JSON object embedded in the content
-    json_start = content.find('{')
-    if json_start >= 0:
-        try:
-            # Find the matching closing brace
-            depth = 0
-            in_string = False
-            escape = False
-            for i in range(json_start, len(content)):
-                ch = content[i]
-                if in_string:
-                    if escape:
-                        escape = False
-                        continue
-                    if ch == '\\':
-                        escape = True
-                        continue
-                    if ch == '"':
-                        in_string = False
-                else:
-                    if ch == '"':
-                        in_string = True
-                    elif ch == '{':
-                        depth += 1
-                    elif ch == '}':
-                        depth -= 1
-                        if depth == 0:
-                            obj = json.loads(content[json_start:i+1])
-                            if isinstance(obj, dict) and 'tool' in obj:
-                                return obj['tool']
-                            break
-        except (json.JSONDecodeError, IndexError, ValueError):
-            pass
+    m = _TOOL_CALL_RE.search(content)
+    return m.group(1) if m else None
+
+
+def _parse_tool_result_payload(content: str) -> Optional[Dict[str, Any]]:
+    """Parse the JSON result dict inside a live-format ``[TOOL_RESULT]``.
+
+    Returns None for the resume format or unparseable payloads.
+    """
+    if not isinstance(content, str):
+        return None
+    start = content.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_string = False
+    escape = False
+    for i in range(start, len(content)):
+        ch = content[i]
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    obj = json.loads(content[start:i + 1])
+                except (json.JSONDecodeError, ValueError):
+                    return None
+                return obj if isinstance(obj, dict) else None
     return None
 
 
-def _is_small_result(msg: Dict[str, Any]) -> bool:
-    """Check if a tool result is small enough to be summarised."""
-    content = msg.get("content", "")
+def _result_failed(content: str) -> bool:
+    """True when a tool result reports failure (error / success=False).
+
+    Failed results are high value: they are the model's only record of
+    what went wrong and what it must fix next.
+    """
+    payload = _parse_tool_result_payload(content)
+    if payload is not None:
+        if payload.get("success") is False:
+            return True
+        if payload.get("error"):
+            return True
+        return False
+    # Resume format: "Error: ..." prefix.
+    return content.lstrip().startswith("[TOOL RESULT") and "\nError:" in content
+
+
+def _is_protected_user_message(msg: Dict[str, Any]) -> bool:
+    if _is_tool_result_message(msg):
+        return False
+    content = _content_text(msg.get("content", ""))
+    return any(marker in content for marker in _PROTECTED_USER_MARKERS)
+
+
+def _tool_name_for_result(messages: List[Dict[str, Any]], index: int) -> Optional[str]:
+    """Resolve the tool name for the tool-result message at ``index``.
+
+    Resume-format results carry the name inline.  Live-format results
+    do not, so fall back to the immediately preceding assistant
+    message's tool call (the engine always appends the assistant
+    response directly before its result).
+    """
+    content = messages[index].get("content", "")
     if isinstance(content, str):
-        return len(content) < SMALL_RESULT_THRESHOLD
-    return False
+        name = _tool_name_from_result_content(content)
+        if name:
+            return name
+    if index > 0 and _is_assistant_message(messages[index - 1]):
+        return _tool_name_from_assistant_content(
+            messages[index - 1].get("content", "")
+        )
+    return None
 
 
-def _is_old_message(msg: Dict[str, Any], index: int, total: int) -> bool:
-    """Check if a message is in the older portion of the conversation."""
-    # Messages in the first 50% are considered "old"
-    return index < (total * 0.5)
+def _pair_start(messages: List[Dict[str, Any]], index: int) -> int:
+    """Index of the first message of the unit containing ``index``.
 
+    A tool result pairs with the assistant message directly before it;
+    everything else is its own unit.
+    """
+    if _is_tool_result_message(messages[index]) and index > 0 \
+            and _is_assistant_message(messages[index - 1]):
+        return index - 1
+    return index
+
+
+# ---------------------------------------------------------------------------
+# Value scoring (higher = keep longer).  Pure function of the message list.
+# ---------------------------------------------------------------------------
 
 def score_message(msg: Dict[str, Any], index: int, total: int) -> float:
-    """Score a message for importance (higher = more important, less likely to trim).
+    """Score a message for eviction priority (higher = more important).
 
-    Scoring:
-    - System messages: 100 (never trim)
-    - User messages with instructions/continuation: 90
-    - User messages that are tool results: 10-55 depending on tool
-    - Assistant messages (LLM reasoning): 80
-    - task_completed results: 70
-    - Tool results (low value): 20-40 depending on size
-    - Old messages get a small penalty
+    Kept for callers/tests that want a per-message ranking; the trimmer
+    itself scores whole *units* (assistant+result pairs) via
+    :func:`_score_unit`, which is the authoritative ordering.
     """
     if _is_system_message(msg):
         return 100.0
-
-    # Tool results are wrapped in user messages — check first
-    is_result, _ = _is_tool_result(msg)
-    if is_result:
-        tool_name = _extract_tool_name_from_content(msg.get("content", "")) or ""
-        content = msg.get("content", "")
-        content_len = len(content) if isinstance(content, str) else 0
-
-        # task_completed and high-value tools
-        if "task_completed" in tool_name:
-            return 70.0
-        if "respond_to_user" in tool_name or "request_user_input" in tool_name:
-            return 65.0
-        if "edit_file" in tool_name or "write_file" in tool_name:
-            return 55.0
-        if "check_syntax" in tool_name:
-            return 50.0
-
-        # High-volume tools (read_full_file, decompile_jar) — aggressive penalty
-        if tool_name in HIGH_VOLUME_TOOLS:
-            base = 10.0 if content_len > LARGE_RESULT_THRESHOLD else 15.0
-            if _is_old_message(msg, index, total):
-                base -= 5.0
-            return base
-
-        # Low-value tools
-        if tool_name in LOW_VALUE_TOOLS:
-            base = 20.0 if content_len < SMALL_RESULT_THRESHOLD else 35.0
-            # Extra penalty for old messages
-            if _is_old_message(msg, index, total):
-                base -= 10.0
-            return base
-        # Default tool result
+    if _is_tool_result_message(msg):
         return 40.0
-
     if _is_user_message(msg):
-        content = msg.get("content", "")
-        # User messages with task instructions, continuation, or system reminders are high value
-        if any(kw in content for kw in ["TASK INSTRUCTIONS", "CONTINUATION", "NEW USER INSTRUCTION",
-                                         "PENDING TOOL APPROVAL", "USER RESPONSE",
-                                         "REMINDER", "COMPLETION"]):
-            return 90.0
-        return 75.0
+        return 90.0 if _is_protected_user_message(msg) else 75.0
     if _is_assistant_message(msg):
         return 80.0
+    return 50.0
 
-    return 50.0  # Fallback
+
+def _score_unit(
+    messages: List[Dict[str, Any]],
+    start: int,
+    end: int,  # exclusive
+    total: int,
+) -> float:
+    """Value of a unit (one message, or an assistant+result pair).
+
+    Recency is the dominant term: the tail of the conversation is what
+    the model is actively working from, and evicting it would also
+    break the KV-cache prefix.  Tool class and failure state break
+    ties among old units.
+    """
+    # Distance from the end, as a fraction.  The most recent unit is
+    # ~1.0; the oldest is ~0.0.
+    recency = 1.0 - (start / max(total, 1))
+
+    if start == 0 and _is_system_message(messages[0]):
+        return 100.0
+
+    unit = messages[start:end]
+    result_msg = unit[-1] if _is_tool_result_message(unit[-1]) else None
+    if result_msg is not None:
+        tool_name = _tool_name_for_result(messages, end - 1) or ""
+        content = result_msg.get("content", "")
+        if _result_failed(content if isinstance(content, str) else ""):
+            base = 85.0
+        elif tool_name in HIGH_VALUE_TOOLS:
+            base = 70.0
+        elif tool_name in HIGH_VOLUME_TOOLS:
+            base = 25.0
+        elif tool_name in LOW_VALUE_TOOLS:
+            base = 35.0
+        elif tool_name:
+            base = 50.0
+        else:
+            base = 45.0
+        return base + 20.0 * recency
+
+    if _is_user_message(unit[0]):
+        if _is_protected_user_message(unit[0]):
+            return 90.0 + 10.0 * recency
+        return 75.0 + 10.0 * recency
+    if _is_assistant_message(unit[0]):
+        # A bare assistant message (no result yet / prose): keep, but
+        # below protected user instructions.
+        return 60.0 + 20.0 * recency
+    return 50.0 + 10.0 * recency
 
 
 # ---------------------------------------------------------------------------
 # Trimming
 # ---------------------------------------------------------------------------
 
+def _truncate_to_budget(
+    messages: List[Dict[str, Any]],
+    budget: int,
+) -> List[Dict[str, Any]]:
+    """Last resort: shrink a single over-budget message in place.
+
+    Only used when the protected set (system + tail) alone exceeds the
+    budget — i.e. one message is bigger than the whole window.  The
+    system prompt is never truncated; the tail is truncated from the
+    *end* of its content so the prefix (and any KV cache) is intact.
+    """
+    if total_context_tokens(messages) <= budget:
+        return messages
+    out = list(messages)
+    # Work from the newest message backwards, leaving the system prompt
+    # and the earliest messages untouched.
+    for i in range(len(out) - 1, 0, -1):
+        if total_context_tokens(out) <= budget:
+            break
+        content = out[i].get("content", "")
+        if not isinstance(content, str) or not content:
+            continue
+        # Keep a head of the content that fits the remaining budget.
+        # Reserve room for the truncation marker itself so the result
+        # actually fits (the marker is ~12 tokens).
+        others = total_context_tokens(out[:i] + out[i + 1:])
+        room_tokens = max(0, budget - others - MESSAGE_OVERHEAD_TOKENS - 16)
+        room_chars = room_tokens * CHARS_PER_TOKEN
+        if room_chars < len(content):
+            if room_chars <= 0:
+                out[i] = {**out[i], "content": ""}
+            else:
+                out[i] = {
+                    **out[i],
+                    "content": content[:room_chars]
+                    + "\n…[truncated to fit context window]",
+                }
+    return out
+
 
 def trim_messages_to_context(
     messages: List[Dict[str, Any]],
     max_tokens: int,
     keep_last: int = 6,
+    *,
+    keep_prefix: int = 0,
 ) -> List[Dict[str, Any]]:
-    """Trim messages to fit within max_tokens budget.
+    """Trim ``messages`` to fit within ``max_tokens`` prompt tokens.
 
-    Strategy:
-    1. Always preserve system prompt.
-    2. Always keep the last N messages verbatim (keep_last).
-    3. Score remaining messages and remove lowest-scoring ones first
-       until we're under the budget.
-    4. Summarise removed tool results into short notes rather than
-       dropping them entirely (preserves the fact that they happened).
+    ``max_tokens`` is the *prompt* budget (see :func:`prompt_budget`):
+    the caller is responsible for reserving reply space.  Pass 0 for
+    unlimited (returns the input unchanged).
 
-    Args:
-        messages: The conversation messages list.
-        max_tokens: Maximum token budget. 0 = unlimited.
-        keep_last: Number of most recent messages to always keep verbatim.
+    Rules, in order:
 
-    Returns:
-        Trimmed messages list.
+    1. The system prompt and the first ``keep_prefix`` messages are
+       never touched — this is the KV-cache prefix.
+    2. The last ``keep_last`` messages are never evicted (the active
+       working set).  If the tail alone exceeds the budget, the newest
+       message is truncated from its end instead.
+    3. Middle units (assistant+result pairs, or single messages) are
+       evicted lowest-value first; ties go to the oldest unit.  The
+       ordering is a pure function of the input, so repeated calls on
+       the same history are deterministic.
+    4. No message is edited, reordered, or replaced with a summary.
+       Eviction is deletion only; the record survives in
+       ``steps.jsonl``.
+
+    The input list and its dicts are not mutated.  Returns a new list.
     """
-    if max_tokens <= 0:
-        return messages
+    if max_tokens <= 0 or len(messages) <= 2:
+        return list(messages)
 
-    if len(messages) <= 2:
-        return messages
+    if total_context_tokens(messages) <= max_tokens:
+        return list(messages)
 
-    # Calculate total tokens
-    current_tokens = total_context_tokens(messages)
-    if current_tokens <= max_tokens:
-        return messages
+    n = len(messages)
+    keep_last = max(0, min(keep_last, n))
+    keep_prefix = max(0, min(keep_prefix, n))
 
-    # Always keep system prompt and last N messages
-    system_idx = 0 if messages and messages[0].get("role") == "system" else -1
-    keep_indices = set()
+    # Protected tail: last keep_last messages, but never let the tail
+    # swallow the whole list (then there is nothing to evict).  The
+    # tail is never evictable — if it alone exceeds the budget the
+    # truncation fallback handles it instead.
+    tail_start = n - keep_last if keep_last else n
+    if tail_start <= 1:
+        tail_start = max(1, n - 1) if n > 1 else n
 
-    if system_idx >= 0:
-        keep_indices.add(system_idx)
+    # Build evictable units in the middle region.  The system prompt
+    # (index 0) is never evictable, regardless of keep_prefix.
+    units: List[Tuple[int, int]] = []  # (start, end-exclusive)
+    i = max(keep_prefix, 1 if _is_system_message(messages[0]) else keep_prefix)
+    while i < tail_start:
+        start = i
+        # A result pairs with the assistant before it only when that
+        # assistant is also in the evictable region.
+        if _is_tool_result_message(messages[i]) and i > start \
+                and _is_assistant_message(messages[i - 1]):
+            start = i - 1
+        end = i + 1
+        if _is_assistant_message(messages[i]) and end < tail_start \
+                and _is_tool_result_message(messages[end]):
+            end += 1
+        units.append((start, end))
+        i = end
 
-    # Keep last N messages
-    keep_count = min(keep_last, len(messages))
-    for i in range(len(messages) - keep_count, len(messages)):
-        keep_indices.add(i)
+    # Lowest value first; oldest first on ties (deterministic).
+    units.sort(key=lambda u: (_score_unit(messages, u[0], u[1], n), u[0]))
 
-    # Score remaining messages
-    scored = []
-    for i, msg in enumerate(messages):
-        if i in keep_indices:
-            continue
-        s = score_message(msg, i, len(messages))
-        scored.append((i, s, msg))
-
-    # Sort by score ascending (lowest first = trim these first)
-    scored.sort(key=lambda x: x[1])
-
-    # Remove lowest-scoring messages until under budget
-    # Replace removed tool results with a short summary note
-    removed_summaries = []  # (index, summary_text)
-    trim_candidates = list(scored)  # work on a copy
-
-    for idx, score, msg in trim_candidates:
-        if total_context_tokens(messages) <= max_tokens:
+    evicted = set()
+    current = total_context_tokens(messages)
+    for start, end in units:
+        if current <= max_tokens:
             break
+        saved = sum(estimate_message_tokens(messages[j]) for j in range(start, end))
+        evicted.update(range(start, end))
+        current -= saved
 
-        content = msg.get("content", "")
-        tool_name = _extract_tool_name_from_content(content) or ""
+    kept = [m for j, m in enumerate(messages) if j not in evicted]
 
-        # For tool results, replace with a summary instead of dropping
-        if _is_tool_result(msg)[0] and tool_name:
-            summary = f"[TRIMMED: {tool_name} result was removed to save context]"
-            messages[idx] = {
-                "role": "user",
-                "content": summary,
-            }
-            removed_summaries.append((idx, summary))
-        else:
-            # For non-tool messages, mark for removal
-            pass  # handled below
+    if total_context_tokens(kept) > max_tokens:
+        # Protected set alone is over budget (e.g. a single huge
+        # read_full_file in the tail).  Truncate rather than overflow.
+        kept = _truncate_to_budget(kept, max_tokens)
 
-    # Build a set of indices to remove
-    remove_indices = set()
-    for idx, score, msg in trim_candidates:
-        content = msg.get("content", "")
-        tool_name = _extract_tool_name_from_content(content) or ""
-        if not (_is_tool_result(msg)[0] and tool_name):
-            remove_indices.add(idx)
-
-    messages = [m for i, m in enumerate(messages) if i not in remove_indices]
-
-    logger.info(
-        f"Context trim: removed {len(removed_summaries)} tool results, "
-        f"kept {len(messages)} messages, estimated tokens: "
-        f"{total_context_tokens(messages)} / {max_tokens}"
-    )
-
-    return messages
+    if evicted:
+        logger.info(
+            "Context trim: evicted %d messages (%d units), kept %d, "
+            "estimated %d/%d prompt tokens",
+            len(evicted), len(units), len(kept),
+            total_context_tokens(kept), max_tokens,
+        )
+    return kept
 
 
 def trim_excess_context(
@@ -335,110 +525,45 @@ def trim_excess_context(
     max_tokens: int,
     keep_last: int = 10,
 ) -> List[Dict[str, Any]]:
-    """Aggressively trim messages to fit within budget.
+    """Backwards-compatible alias for :func:`trim_messages_to_context`.
 
-    Like trim_messages_to_context but always trims (even if under budget)
-    to aggressively reduce context size. Used as a pre-call safety net
-    when context is dangerously large.
-
-    This specifically targets high-volume tool results (read_full_file,
-    decompile_jar) which are the biggest context consumers.
+    Historically this was a second, divergent trimmer; it is now the
+    same deterministic prefix-preserving trimmer with a larger tail.
     """
-    if max_tokens <= 0:
-        return messages
-
-    if len(messages) <= 2:
-        return messages
-
-    # Always keep system prompt and last N messages
-    system_idx = 0 if messages and messages[0].get("role") == "system" else -1
-    keep_indices = set()
-
-    if system_idx >= 0:
-        keep_indices.add(system_idx)
-
-    # Keep last N messages
-    keep_count = min(keep_last, len(messages))
-    for i in range(len(messages) - keep_count, len(messages)):
-        keep_indices.add(i)
-
-    # Score and sort all non-kept messages
-    scored = []
-    for i, msg in enumerate(messages):
-        if i in keep_indices:
-            continue
-        s = score_message(msg, i, len(messages))
-        scored.append((i, s, msg))
-
-    scored.sort(key=lambda x: x[1])
-
-    # Remove lowest-scoring messages until under budget
-    for idx, score, msg in scored:
-        if total_context_tokens(messages) <= max_tokens:
-            break
-
-        content = msg.get("content", "")
-        tool_name = _extract_tool_name_from_content(content) or ""
-
-        if _is_tool_result(msg)[0] and tool_name:
-            messages[idx] = {
-                "role": "user",
-                "content": f"[TRIMMED: {tool_name} result was removed to save context]",
-            }
-        else:
-            pass  # mark for removal below
-
-    remove_indices = set()
-    for idx, score, msg in scored:
-        content = msg.get("content", "")
-        tool_name = _extract_tool_name_from_content(content) or ""
-        if not (_is_tool_result(msg)[0] and tool_name):
-            remove_indices.add(idx)
-
-    messages = [m for i, m in enumerate(messages) if i not in remove_indices]
-
-    return messages
+    return trim_messages_to_context(messages, max_tokens, keep_last=keep_last)
 
 
 def estimate_context_usage(
     messages: List[Dict[str, Any]],
     max_tokens: int,
 ) -> Dict[str, Any]:
-    """Estimate current context usage as a percentage of budget.
+    """Estimate current prompt usage against a prompt budget.
 
-    Returns a dict with:
-    - total_tokens: estimated total tokens
-    - max_tokens: the budget
-    - usage_percent: percentage of budget used (0-100)
-    - message_count: number of messages
-    - needs_trimming: True if usage exceeds a threshold
-    - recommended_action: string suggestion
+    ``needs_trimming`` is True once usage reaches 80% of the budget,
+    leaving headroom for the next tool result before the hard trim
+    engages.  ``max_tokens`` <= 0 means unlimited.
     """
+    total = total_context_tokens(messages)
     if max_tokens <= 0:
         return {
-            "total_tokens": total_context_tokens(messages),
+            "total_tokens": total,
             "max_tokens": max_tokens,
             "usage_percent": 0,
             "message_count": len(messages),
             "needs_trimming": False,
             "recommended_action": "Context budget is unlimited.",
         }
-
-    total = total_context_tokens(messages)
     pct = (total / max_tokens) * 100 if max_tokens > 0 else 0
-    # Trigger trimming at 40% (was 50%) to give the LLM more room before overflow
     needs_trimming = pct >= 80
-
-    if needs_trimming:
-        action = "WARNING: Context is growing. Trimming is active."
-    else:
-        action = "Context usage is within acceptable range."
-
     return {
         "total_tokens": total,
         "max_tokens": max_tokens,
         "usage_percent": round(pct, 1),
         "message_count": len(messages),
         "needs_trimming": needs_trimming,
-        "recommended_action": action,
+        "recommended_action": (
+            "WARNING: Context is growing. Trimming is active."
+            if needs_trimming
+            else "Context usage is within acceptable range."
+        ),
     }

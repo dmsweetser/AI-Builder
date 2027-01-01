@@ -434,6 +434,22 @@ class LLMClient:
         if not all([endpoint_url, model_name]):
             raise EngineError("Missing custom endpoint credentials: CUSTOM_ENDPOINT_URL and CUSTOM_MODEL_NAME required")
 
+        # Safety net: the engine loop trims before each call, but this
+        # is the last chance to guarantee the prompt fits the window
+        # (e.g. a single huge tool result appended after the last trim).
+        # Same deterministic, prefix-preserving trimmer — no-op when
+        # the prompt already fits.
+        _window = EngineConfig.get_max_context_tokens()
+        if _window > 0:
+            _budget = ctx_mgr.prompt_budget(
+                _window,
+                output_reserve=EngineConfig.get_context_output_reserve(),
+            )
+            if _budget > 0 and ctx_mgr.total_context_tokens(messages) > _budget:
+                messages = ctx_mgr.trim_messages_to_context(
+                    messages, _budget, keep_last=6
+                )
+
         # Build OpenAI-format messages
         openai_messages = []
         for msg in messages:
@@ -1776,27 +1792,37 @@ class AgentEngine:
                 # then strict user/assistant alternation. Auto-fix any issues.
                 self._audit_conversation_history()
 
-                # Context trimming: if max_context_tokens is set, proactively
-                # trim low-value messages before each LLM call to prevent
-                # context overflow.
-
-                _max_ctx_tokens = EngineConfig.get_max_context_tokens()
-                if _max_ctx_tokens > 0:
-                    _ctx_usage = ctx_mgr.estimate_context_usage(
-                        self.messages, _max_ctx_tokens
+                # Context trimming: run on EVERY LLM call, not only past
+                # a threshold.  The trimmer is a no-op under budget, and
+                # trimming early (while the prefix is still short) is
+                # what keeps llama.cpp's KV cache valid: eviction only
+                # ever drops middle units, so the leading history stays
+                # byte-identical and the cache prefix survives.  The
+                # budget is the prompt budget — window minus the reply
+                # reserve (max_tokens=8192) and a safety margin — so a
+                # "fitting" prompt cannot overflow once generation
+                # starts.  Trimming is sticky: self.messages is replaced
+                # with the trimmed list, so evicted messages stay
+                # evicted instead of re-entering on the next call.
+                _window = EngineConfig.get_max_context_tokens()
+                if _window > 0:
+                    _prompt_budget = ctx_mgr.prompt_budget(
+                        _window,
+                        output_reserve=EngineConfig.get_context_output_reserve(),
                     )
-                    if _ctx_usage["needs_trimming"]:
-                        self.logger.info(
-                            f"Context usage at {_ctx_usage['usage_percent']}% "
-                            f"({_ctx_usage['total_tokens']}/{_max_ctx_tokens} tokens). "
-                            f"Trimming low-value messages."
-                        )
+                    if _prompt_budget > 0:
+                        _before = ctx_mgr.total_context_tokens(self.messages)
                         self.messages = ctx_mgr.trim_messages_to_context(
-                            self.messages, _max_ctx_tokens, keep_last=6
+                            self.messages, _prompt_budget, keep_last=6
                         )
-                        self.logger.info(
-                            f"Context trimmed: {len(self.messages)} messages remaining"
-                        )
+                        _after = ctx_mgr.total_context_tokens(self.messages)
+                        if _after < _before:
+                            self.logger.info(
+                                f"Context trimmed: {_before} -> {_after} "
+                                f"estimated prompt tokens (budget "
+                                f"{_prompt_budget} of {_window} window), "
+                                f"{len(self.messages)} messages remaining"
+                            )
 
                 try:
                     msg_summary = f"{sum(1 for m in self.messages if m['role']=='system')}S/{sum(1 for m in self.messages if m['role']=='user')}U/{sum(1 for m in self.messages if m['role']=='assistant')}A"

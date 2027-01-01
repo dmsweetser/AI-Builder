@@ -137,7 +137,11 @@ def _load_settings_unlocked():
     loaded.setdefault('max_steps', 500)
     loaded.setdefault('timeout', 7200)
     loaded.setdefault('max_tool_result_length', 10000)
-    loaded.setdefault('max_context_tokens', 0)
+    # Context window in tokens (0 = unlimited).  Default 32768 matches
+    # a typical local llama.cpp -c; the engine reserves reply space
+    # (8192) + margin on top of this before trimming.  Previously 0,
+    # which disabled trimming entirely in the shipped app.
+    loaded.setdefault('max_context_tokens', 32768)
     loaded.setdefault('root_directory', "")
     loaded.setdefault('jd_cli_path', "")
     loaded.setdefault('java_home', "")
